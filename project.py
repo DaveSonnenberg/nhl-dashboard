@@ -161,3 +161,15 @@ def board(priced: pd.DataFrame, proj: pd.DataFrame) -> pd.DataFrame:
         sig.append(f"{kind} under" if rule and pd.notna(e) and e >= lo else "")
     base["edge"], base["signal"] = edge, sig
     return base
+
+
+def distribution(market: str, mu: float) -> tuple[np.ndarray, np.ndarray]:
+    """Outcome probabilities on whole numbers, same distributions the edges use."""
+    y = MARKET[market][1]
+    if y == "saves":
+        sd = PARAMS["sres"]
+        x = np.arange(max(0, int(mu - 3.5 * sd)), int(mu + 3.5 * sd) + 1)
+        return x, stats.norm.cdf(x + 0.5, mu, sd) - stats.norm.cdf(x - 0.5, mu, sd)
+    x = np.arange(0, max(4, int(mu * 3 + 4)))
+    r = PARAMS["disp"].get(y)
+    return x, (stats.poisson.pmf(x, mu) if r is None else stats.nbinom.pmf(x, r, r / (r + mu)))

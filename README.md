@@ -19,11 +19,20 @@ Run locally: `pip install -r requirements.txt`, then `ODDS_API_KEY=... streamlit
 
 ## Tabs
 
-**Props**: every player with a posted line for the chosen date's games. Columns: projection (green = below
-the DK line, red = above), DK and FD main lines with under price, best under price at the DK line across all
-books, model P(under), edge (model P(under) minus the book's no-vig P(under)), signal, last-10 average,
-and last-10 results vs DK closing lines. Click a row for the player's last 15 games with DK lines.
+**Props**: one market at a time (SOG, Saves, Blocks, Points, Assists, Goals) for the chosen date's games,
+every player with a posted line. Columns: opponent stat for that market (last 10, rank of 32), projection (green =
+below the DK line, red = above), DK and FD lines with under price, best under price at the DK line across books,
+model P(under), edge (green = BET signal, amber = Track), last-10 average, last-10 vs DK closing lines, and Flags.
 **Lines ↻** pulls fresh lines (~6 credits a game); otherwise lines are cached 30 minutes.
+
+Click to open:
+- **Player** name: last 10 games (starts for goalies) with the DK line, over/under, and which regulars were out.
+- **U-O L10 DK**: the last 10 DK closing lines, actual result and margin.
+- **Opp**: the opponent's last 10 games (shots and goals for/against) and its regulars who were out.
+
+**Flags / out**: the NHL API has no injury report, so "out" = a regular who did not dress (forwards 14:00+ TOI,
+defense 17:00+, goalies with 40%+ of starts that season). Flags show each team's absences from its most recent game,
+and "missed last game" for the player himself. Boxscores can't tell an injury from a healthy scratch.
 
 **Track record**: walk-forward results by season and cumulative units for each rule.
 

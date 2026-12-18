@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+import logs
 import nhl_data
 import odds
 import project as PJ
@@ -26,7 +27,8 @@ st.html("""<style>
 CT = "America/Chicago"
 LABEL = {k: v[0] for k, v in PJ.MARKET.items()}
 STAT = {k: v[1] for k, v in PJ.MARKET.items()}
-RULE_MARKETS = ["player_total_saves", "player_blocked_shots", "player_shots_on_goal"]
+MARKET_ORDER = ["player_shots_on_goal", "player_total_saves", "player_blocked_shots",
+                "player_points", "player_assists", "player_goals"]
 SIGNAL_HELP = ("**BET under**: saves unders with edge ≥10% at DK or FD, and DK blocks unders with edge ≥5%. "
                "In the walk-forward backtest (closing lines, Oct 2023–Dec 2026, each season fit only on earlier ones) "
                "these returned +9.1% (1,065 bets, t=3.2) and +3.6% (3,964 bets, t=2.3). "
@@ -80,6 +82,39 @@ def recent_form(pg: pd.DataFrame, hist: pd.DataFrame, bd: pd.DataFrame) -> pd.Da
 # ==========================================================================
 # Props tab
 # ==========================================================================
+@st.cache_data(ttl=3 * 3600, show_spinner=False)
+def team_absences(_pg: pd.DataFrame, pg_status: str, team: str, season: int) -> dict:
+    return logs.absences(_pg, team, season)
+
+
+@st.cache_data(ttl=3 * 3600, show_spinner=False)
+def opp_table(_pg: pd.DataFrame, pg_status: str, market: str, season: int) -> pd.DataFrame:
+    return logs.opp_allows(_pg, market, season)
+
+
+def ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def short(names: list[str]) -> str:
+    """'A. Matthews (C 20:15)' -> 'A. Matthews (C)' for the Flags column."""
+    return ", ".join(n.split(" (")[0] + " (" + n.split(" (")[1].split(" ")[0].rstrip(")") + ")" if " (" in n else n
+                     for n in names)
+
+
+def flags(r, last_out: dict, pg_last_team_game: dict) -> str:
+    f = []
+    own = [n for n in last_out.get(r.team, []) if not n.startswith(r.name + " (")]
+    if r.player_id in pg_last_team_game.get("missed", set()):
+        f.append("missed last game")
+    if own:
+        f.append("out: " + short(own))
+    opp = last_out.get(r.opp, [])
+    if opp:
+        f.append(f"{r.opp} out: " + short(opp))
+    return " · ".join(f)
+
+
 def render_props():
     key = odds.api_key()
     if not key:
@@ -98,14 +133,15 @@ def render_props():
         return
 
     days = sorted(ev.day_ct.unique())
-    f1, f2, f3, f4, f5, f6 = st.columns([1.3, 3.2, 1.1, 1.4, 1.6, 1], vertical_alignment="bottom")
+    f1, f2, f3, f4, f5, f6 = st.columns([1.3, 4.2, 1.1, 1.4, 1.6, 1], vertical_alignment="bottom")
     day = f1.selectbox("Date", days, format_func=lambda d: f"{d:%a %b %d}", key="pr_day")
-    markets = f2.multiselect("Markets", list(PJ.MARKET), default=RULE_MARKETS, format_func=LABEL.get, key="pr_mk",
-                             help="Points, assists and goals lost money in every backtest; shown for reference.")
+    market = f2.segmented_control("Market", MARKET_ORDER, default=MARKET_ORDER[0], format_func=LABEL.get,
+                                  key="pr_mk", help="Points, assists and goals lost money in every backtest; shown for reference.")
+    market = market or MARKET_ORDER[0]
     only = f3.toggle("Signals only", value=False, key="pr_only", help=SIGNAL_HELP)
     games = upcoming_games(ev[ev.day_ct == day]).reset_index(drop=True)
     gl = {r.game_id: f"{r.away}@{r.home}" for r in games.itertuples()}
-    team = f4.selectbox("Game", ["All"] + list(gl.values()), key="pr_game")
+    game = f4.selectbox("Game", ["All"] + list(gl.values()), key="pr_game")
     search = f5.text_input("Player", placeholder="search", key="pr_search")
     if f6.button("Lines ↻", help="Pull fresh lines (~6 credits a game). Lines are otherwise cached 30 minutes."):
         st.session_state.nonce += 1
@@ -122,6 +158,11 @@ def render_props():
         st.info("No prop lines posted yet for these games.")
         return
     lines = lines.merge(games[["event_id", "game_id"]], on="event_id")
+    lines = lines[lines.market == market]
+    if lines.empty:
+        st.info(f"No {LABEL[market]} lines posted yet for these games.")
+        return
+    season = PJ.season_of(pd.Timestamp(games.start.iloc[0]))
     priced = PJ.price(lines, proj, nhl_data.names())
     bd = PJ.board(priced, proj)
     bd = recent_form(pg, nhl_data.history(), bd)
@@ -129,23 +170,39 @@ def render_props():
     bd["time"] = pd.to_datetime(bd.start, utc=True).dt.tz_convert(CT).dt.strftime("%-I:%M")
     bd["game"] = bd.game_id.map(gl)
 
-    v = bd[bd.market.isin(markets)]
+    # flags: regulars out of each team's most recent game; players who missed their team's last game
+    teams = sorted(set(games.home) | set(games.away))
+    last_out, missed = {}, set()
+    for tm in teams:
+        a = team_absences(pg, status, tm, season)
+        tg = pg[(pg.team == tm) & (pg.season == season)]
+        if len(tg):
+            last_gid = tg.sort_values("start").game_id.iloc[-1]
+            last_out[tm] = a.get(last_gid, [])
+            last_team = pg.sort_values("start").drop_duplicates("player_id", keep="last")
+            ids = set(last_team[(last_team.team == tm)].player_id) - set(tg[tg.game_id == last_gid].player_id)
+            missed |= ids
+    bd["flag_txt"] = [flags(r, last_out, {"missed": missed}) for r in bd.itertuples()]
+    ot = opp_table(pg, status, market, season)
+    bd["opp_txt"] = [f"{o} {ot.val[o]:.1f} ({ordinal(int(ot['rank'][o]))})" if o in ot.index else o for o in bd.opp]
+
+    v = bd
     if only:
         v = v[v.signal != ""]
-    if team != "All":
-        v = v[v.game == team]
+    if game != "All":
+        v = v[v.game == game]
     if search:
         v = v[v.player_raw.str.contains(search, case=False) | v.name.str.contains(search, case=False)]
-    v = v.sort_values(["signal", "edge"], ascending=[False, False])
+    v = v.sort_values("edge", ascending=False).reset_index(drop=True)
 
     line_ref = v.dk_line.fillna(v.fd_line).fillna(v.best_line)
     t = pd.DataFrame({
-        "Time": v.time, "Game": v.game, "Player": v.player_raw, "Tm": v.team, "Mkt": v.market.map(LABEL),
+        "Time": v.time, "Game": v.game, "Player": v.player_raw, "Opp": v.opp_txt,
         "Proj": v.proj.round(2), "DK": [fmt_line(a, b) for a, b in zip(v.dk_line, v.dk_under)],
         "FD": [fmt_line(a, b) for a, b in zip(v.fd_line, v.fd_under)],
         "Best U": [f"{fmt_line(a, b)} {k}" if pd.notna(a) else "" for a, b, k in zip(v.best_line, v.best_under, v.best_book)],
-        "P(U)": (1 - v.dk_p_over.fillna(v.fd_p_over)), "Edge U": v.edge, "Signal": v.signal,
-        "L10": v.l10.round(1), "U-O L10 DK": v.l10_dk, "Books": v.n_books.astype("Int64"),
+        "P(U)": (1 - v.dk_p_over.fillna(v.fd_p_over)), "Edge U": v.edge,
+        "L10": v.l10.round(1), "U-O L10 DK": v.l10_dk, "Flags": v["flag_txt"],
     })
     diff = (v.proj - line_ref).values
 
@@ -160,57 +217,174 @@ def render_props():
             out.append(f"background-color: rgba(46,160,67,{a:.2f})" if d < 0 else f"background-color: rgba(218,54,51,{a:.2f})")
         return out
 
-    def sig_style(col):
-        return ["background-color: rgba(46,160,67,.35); font-weight: 600" if s.startswith("BET") else
-                ("background-color: rgba(210,153,34,.30)" if s.startswith("Track") else "") for s in col]
+    def edge_style(col):
+        return ["background-color: rgba(46,160,67,.40); font-weight: 600" if s.startswith("BET") else
+                ("background-color: rgba(210,153,34,.35)" if s.startswith("Track") else "") for s in v.signal]
 
-    sty = (t.style.apply(shade, subset=["Proj"]).apply(sig_style, subset=["Signal"])
+    sty = (t.style.apply(shade, subset=["Proj"]).apply(edge_style, subset=["Edge U"])
            .format({"Proj": "{:.2f}", "P(U)": "{:.0%}", "Edge U": lambda x: "" if pd.isna(x) else f"{x:+.0%}",
                     "L10": "{:.1f}"}, na_rep=""))
     n_bet, n_track = (v.signal.str.startswith("BET")).sum(), (v.signal.str.startswith("Track")).sum()
-    st.caption(f"{len(games)} games · {len(t)} props · **{n_bet} BET**, {n_track} track · {status} · "
+    rule = PJ.RULES.get(market)
+    rule_txt = (f"**{n_bet} BET**" if rule and rule[2] == "BET" else f"{n_track} track") if rule else "no betting rule for this market"
+    st.caption(f"{len(games)} games · {len(t)} {LABEL[market]} props · {rule_txt} · {status} · "
                f"Odds API credits left: {usage.get('remaining') or '—'}")
-    sel = st.dataframe(sty, hide_index=True, width="stretch", height=min(35 * (len(t) + 1) + 3, 760),
-                       on_select="rerun", selection_mode="single-row", key="pr_table",
-                       column_config={
-                           "Proj": st.column_config.NumberColumn(help="Model mean. Green = below the DK line (under lean), red = above."),
-                           "Edge U": st.column_config.TextColumn(help="Model P(under) minus the book's no-vig P(under). "
-                                                                 "Best of DK/FD (DK only for blocks)."),
-                           "Signal": st.column_config.TextColumn(help=SIGNAL_HELP),
-                           "U-O L10 DK": st.column_config.TextColumn(help="Last 10 closing DK lines for this player and market: unders-overs."),
-                           "Best U": st.column_config.TextColumn(help="Best under price at the DK line (FD if no DK) across all books. "
-                                                                 "Shopping added about +1.5 ROI points in the backtest."),
-                       })
-    st.caption("Saves: lines and projections assume the goalie the books list starts. **Confirm the starter before betting** "
-               "(the backtest only graded confirmed starters). Click a row for the player's game log.")
-    rows = sel.selection.rows if sel and sel.selection else []
-    if rows:
-        player_panel(v.iloc[rows[0]], pg)
+    opp_help = logs.OPP_STAT[market][2] + ", last 10 games (rank of 32: 1st = fewest). Click for the opponent's games."
+    event = st.dataframe(sty, hide_index=True, width="stretch", height=min(35 * (len(t) + 1) + 3, 720),
+                         on_select="rerun", selection_mode=["single-row", "single-cell"], key=f"pr_table_{market}",
+                         column_config={
+                             "Player": st.column_config.TextColumn(help="Click a name for his last 10 games."),
+                             "Opp": st.column_config.TextColumn(help=opp_help),
+                             "Proj": st.column_config.NumberColumn(help="Model mean. Green = below the DK line (under lean), red = above."),
+                             "Edge U": st.column_config.TextColumn(help="Model P(under) minus the book's no-vig P(under), best of DK/FD "
+                                                                   "(DK only for blocks). Green = BET signal, amber = Track. " + SIGNAL_HELP),
+                             "U-O L10 DK": st.column_config.TextColumn(help="Last 10 closing DK lines for this player and market: "
+                                                                       "unders-overs. Click for the lines and results."),
+                             "Best U": st.column_config.TextColumn(help="Best under price at the DK line (FD if no DK) across all books. "
+                                                                   "Shopping added about +1.5 ROI points in the backtest."),
+                             "Flags": st.column_config.TextColumn(width=380, help=(
+                                 "Injuries and lineup: regulars who did not dress for each team's most recent game "
+                                 "(forwards 14:00+ TOI, defense 17:00+, goalies with 40%+ of starts; from boxscores, so it can't "
+                                 "tell injury from a scratch). 'missed last game' = this player didn't play his team's last game.")),
+                         })
+    if market == "player_total_saves":
+        st.caption("Saves: lines and projections assume the goalie the books list starts. **Confirm the starter before betting** "
+                   "(the backtest only graded confirmed starters).")
+
+    sel = event.selection if event is not None and hasattr(event, "selection") else {}
+    rows, cells = list(sel.get("rows", [])), list(sel.get("cells", []))
+    token = None
+    if cells:
+        i, col = cells[0]
+        if col == "Opp":
+            token = ("opp", market, v.iloc[i].opp, v.iloc[i].game_id)
+        elif col == "U-O L10 DK":
+            token = ("lines", market, v.iloc[i].player_id)
+        elif col == "Player":
+            token = ("player", market, v.iloc[i].player_id)
+    elif rows:
+        i, token = rows[0], ("player", market, v.iloc[rows[0]].player_id)
+    if token is None:
+        st.session_state["pr_last_open"] = None
+    elif st.session_state.get("pr_last_open") != token:
+        st.session_state["pr_last_open"] = token
+        r = v.iloc[i]
+        if token[0] == "player":
+            player_window(r, pg, status, season)
+        elif token[0] == "lines":
+            lines_window(r, pg)
+        else:
+            opp_window(r, pg, status, season)
 
 
-def player_panel(r, pg: pd.DataFrame):
-    hist = nhl_data.history()
-    stat = STAT[r.market]
+def _ou_color(col):
+    return ["background-color: rgba(46,160,67,.30)" if x == "U" else
+            "background-color: rgba(218,54,51,.30)" if x == "O" else "" for x in col]
+
+
+def _ou(actual, line):
+    return "" if pd.isna(line) or pd.isna(actual) else ("U" if actual < line else ("O" if actual > line else "P"))
+
+
+@st.dialog("Player", width="large")
+def player_window(r, pg: pd.DataFrame, status: str, season: int):
+    stat, hist = STAT[r.market], nhl_data.history()
+    st.markdown(f"### {r.player_raw}  \n{r.pos} · {r.team} vs **{r.opp}** · {LABEL[r.market]}")
+    ln = r.dk_line if pd.notna(r.dk_line) else r.fd_line
+    pu = 1 - (r.dk_p_over if pd.notna(r.dk_p_over) else r.fd_p_over)
+    st.markdown(f"Projection **{r.proj:.2f}**" + (f" · projected TOI {r.toi_p:.1f} min" if pd.notna(r.toi_p) else "")
+                + (f" · line **{ln:g}** · model P(under) **{pu:.0%}** · edge **{r.edge:+.0%}**" if pd.notna(ln) else ""))
+    if r["flag_txt"]:
+        st.caption(r["flag_txt"])
     g = pg[pg.player_id == r.player_id].sort_values("start").copy()
-    g["assists"] = g.points - g.goals
     if r.pos == "G":
         g = g[g.starter == True]  # noqa: E712
-    g = g.tail(15)
+    else:
+        g = g[g.toi > 0]
+    g = g.tail(10).iloc[::-1]
     h = hist[(hist.player_id == r.player_id) & (hist.market == r.market) & (hist.book == "DraftKings")]
-    g = g.merge(h[["game_id", "line", "proj", "res"]], on="game_id", how="left")
-    st.markdown(f"#### {r.player_raw} · {LABEL[r.market]} · proj {r.proj:.2f}"
-                + (f" · projected TOI {r.toi_p:.1f}" if pd.notna(r.toi_p) else ""))
-    log = pd.DataFrame({"Date": pd.to_datetime(g.start, utc=True).dt.tz_convert(CT).dt.strftime("%b %d"),
-                        "Opp": np.where(g.home, "", "@") + g.opp, "TOI": g.toi.round(1), LABEL[r.market]: g[stat],
-                        "DK line": g.line, "Proj then": g.proj.round(2), "Result": g.res.fillna("")})
-    c1, c2 = st.columns([3, 2])
-    c1.dataframe(log.iloc[::-1], hide_index=True, width="stretch")
-    ch = log.assign(n=np.arange(len(log)))
-    base = alt.Chart(ch).encode(x=alt.X("Date:N", sort=list(ch.Date), title=None))
-    bars = base.mark_bar(opacity=.6).encode(y=alt.Y(f"{LABEL[r.market]}:Q", title=LABEL[r.market]))
-    tick = base.mark_tick(color="#d62728", thickness=2, size=18).encode(y="DK line:Q")
-    c2.altair_chart(bars + tick, width="stretch")
-    c2.caption("Bars = actual; red ticks = DK closing line (where we have it).")
+    g = g.merge(h[["game_id", "line"]], on="game_id", how="left")
+    outs = {}
+    for (tm, ss) in set(zip(g.team, g.season)):
+        outs[(tm, ss)] = team_absences(pg, status, tm, int(ss))
+    log = pd.DataFrame({"Date": pd.to_datetime(g.start, utc=True).dt.tz_convert(CT).dt.strftime("%b %d").values,
+                        "Opp": (np.where(g.home, "", "@") + g.opp).values, "TOI": g.toi.round(1).values})
+    if r.pos == "G":
+        log["SA"], log["Saves"], log["GA"] = g.shots_against.values, g.saves.values, g.goals_against.values
+        log["Sv%"] = (g.saves / g.shots_against).values
+    else:
+        log["SOG"], log["G"], log["A"], log["P"], log["Blk"] = (g.sog.values, g.goals.values, (g.points - g.goals).values,
+                                                                 g.points.values, g.blocks.values)
+    log["DK line"] = g.line.values
+    log["O/U"] = [_ou(a, b) for a, b in zip(g[stat] if stat != "assists" else g.points - g.goals, g.line)]
+    log["Teammates out"] = [", ".join(n for n in outs[(tm, int(ss))].get(gid, []) if not n.startswith(r["name"] + " ("))
+                            or "—" for tm, ss, gid in zip(g.team, g.season, g.game_id)]
+    hi = {"sog": "SOG", "saves": "Saves", "blocks": "Blk", "points": "P", "assists": "A", "goals": "G"}[stat]
+    sty = (log.style.format({"TOI": "{:.1f}", "DK line": "{:g}", "Sv%": "{:.3f}"}, na_rep="")
+           .apply(_ou_color, subset=["O/U"])
+           .set_properties(subset=[hi], **{"font-weight": "700", "background-color": "rgba(59,130,246,.12)"}))
+    st.markdown("**Last 10 games**" + (" (starts)" if r.pos == "G" else ""))
+    st.dataframe(sty, hide_index=True, width="stretch", height=35 * (len(log) + 1) + 3,
+                 column_config={"Teammates out": st.column_config.TextColumn(width=420, help=(
+                     "Team regulars who did not dress that game (forwards 14:00+ TOI, defense 17:00+, goalies with 40%+ "
+                     "of starts that season), with their average TOI."))})
+    if pd.notna(ln):
+        x, p = PJ.distribution(r.market, float(r.proj))
+        ch = pd.DataFrame({"x": x, "p": p, "side": np.where(x > ln, "Over", "Under")})
+        bars = alt.Chart(ch).mark_bar().encode(
+            x=alt.X("x:Q", title=LABEL[r.market]), y=alt.Y("p:Q", title="Probability", axis=alt.Axis(format="%")),
+            color=alt.Color("side:N", scale=alt.Scale(domain=["Under", "Over"], range=["#22c55e", "#94a3b8"]), legend=None),
+            tooltip=[alt.Tooltip("x:Q"), alt.Tooltip("p:Q", format=".1%")])
+        rule = alt.Chart(pd.DataFrame({"x": [ln]})).mark_rule(color="#ef4444", strokeWidth=2).encode(x="x:Q")
+        st.markdown("**Model distribution** (red = line)")
+        st.altair_chart((bars + rule).properties(height=200), width="stretch")
+
+
+@st.dialog("Last 10 vs DraftKings", width="medium")
+def lines_window(r, pg: pd.DataFrame):
+    hist = nhl_data.history()
+    h = hist[(hist.player_id == r.player_id) & (hist.market == r.market) & (hist.book == "DraftKings")]
+    h = h.sort_values("start").tail(10).iloc[::-1]
+    st.markdown(f"**{r.player_raw}** · {LABEL[r.market]} · DraftKings closing line (15 min before puck drop)")
+    if h.empty:
+        st.caption("No DraftKings lines on file for this player and market.")
+        return
+    opp = pg[pg.player_id == r.player_id].set_index("game_id")
+    t = pd.DataFrame({"Date": pd.to_datetime(h.start, utc=True).dt.tz_convert(CT).dt.strftime("%b %d").values,
+                      "Opp": [("" if opp.home.get(gid, True) else "@") + str(opp.opp.get(gid, "")) for gid in h.game_id],
+                      "Line": h.line.values, "Under": [fmt_odds(x) for x in h.under], "Actual": h.actual.values,
+                      "+/-": (h.actual - h.line).values, "O/U": [_ou(a, b) for a, b in zip(h.actual, h.line)],
+                      "Proj then": h.proj.round(2).values})
+    st.caption(f"Last 10: {(t['O/U'] == 'U').sum()} under, {(t['O/U'] == 'O').sum()} over"
+               f" · lines on file through {pd.Timestamp(hist.start.max()).tz_convert(CT):%b %d}")
+    sty = (t.style.format({"Line": "{:g}", "Actual": "{:.0f}", "+/-": "{:+.1f}", "Proj then": "{:.2f}"})
+           .apply(_ou_color, subset=["O/U"]))
+    st.dataframe(sty, hide_index=True, width="stretch", height=35 * (len(t) + 1) + 3)
+
+
+@st.dialog("Opponent", width="large")
+def opp_window(r, pg: pd.DataFrame, status: str, season: int):
+    col, lab, note = logs.OPP_STAT[r.market]
+    tg = logs.team_games(pg)
+    s = tg[(tg.team == r.opp) & (tg.season == season)]
+    last = s.tail(10).iloc[::-1]
+    ot = logs.opp_allows(pg, r.market, season)
+    st.markdown(f"### {r.opp} · last 10 games")
+    if r.opp in ot.index:
+        st.markdown(f"{note}: **{ot.val[r.opp]:.1f}** last 10 ({ordinal(int(ot['rank'][r.opp]))} of {ot.n_teams.iloc[0]}, "
+                    f"1st = fewest) · season {s[col].mean():.1f} · league {tg[(tg.season == season)][col].mean():.1f}")
+    outs = team_absences(pg, status, r.opp, season)
+    t = pd.DataFrame({"Date": pd.to_datetime(last.start, utc=True).dt.tz_convert(CT).dt.strftime("%b %d").values,
+                      "vs": (np.where(last.home, "", "@") + last.opp).values,
+                      "SF": last.team_sog.values, "SA": last.opp_sog.values, "GF": last.gf.values, "GA": last.ga.values,
+                      f"{r.opp} out": [", ".join(outs.get(g, [])) or "—" for g in last.game_id]})
+    hi = {"opp_sog": "SA", "team_sog": "SF", "ga": "GA"}[col]
+    sty = t.style.set_properties(subset=[hi], **{"font-weight": "700", "background-color": "rgba(59,130,246,.12)"})
+    st.dataframe(sty, hide_index=True, width="stretch", height=35 * (len(t) + 1) + 3,
+                 column_config={f"{r.opp} out": st.column_config.TextColumn(width=420)})
+    st.caption("SF/SA = shots on goal for/against, GF/GA = goals. Highlighted = the stat the model's opponent factor uses for "
+               f"{LABEL[r.market]}. Out = {r.opp} regulars who did not dress (boxscores; injury or scratch).")
+
 
 
 # ==========================================================================
