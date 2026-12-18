@@ -197,7 +197,7 @@ def render_props():
 
     line_ref = v.dk_line.fillna(v.fd_line).fillna(v.best_line)
     t = pd.DataFrame({
-        "Time": v.time, "Game": v.game, "Player": v.player_raw, "Opp": v.opp_txt,
+        "Time": v.time, "Game": v.game, "Player": v.player_raw, "Pos": v.pos, "Opp": v.opp_txt,
         "Proj": v.proj.round(2), "DK": [fmt_line(a, b) for a, b in zip(v.dk_line, v.dk_under)],
         "FD": [fmt_line(a, b) for a, b in zip(v.fd_line, v.fd_under)],
         "Best U": [f"{fmt_line(a, b)} {k}" if pd.notna(a) else "" for a, b, k in zip(v.best_line, v.best_under, v.best_book)],
@@ -234,6 +234,7 @@ def render_props():
                          on_select="rerun", selection_mode=["single-row", "single-cell"], key=f"pr_table_{market}",
                          column_config={
                              "Player": st.column_config.TextColumn(help="Click a name for his last 10 games."),
+                             "Pos": st.column_config.TextColumn(width=45, help="C, L (left wing), R (right wing), D, G"),
                              "Opp": st.column_config.TextColumn(help=opp_help),
                              "Proj": st.column_config.NumberColumn(help="Model mean. Green = below the DK line (under lean), red = above."),
                              "Edge U": st.column_config.TextColumn(help="Model P(under) minus the book's no-vig P(under), best of DK/FD "
@@ -308,7 +309,7 @@ def player_window(r, pg: pd.DataFrame, status: str, season: int):
     for (tm, ss) in set(zip(g.team, g.season)):
         outs[(tm, ss)] = team_absences(pg, status, tm, int(ss))
     log = pd.DataFrame({"Date": pd.to_datetime(g.start, utc=True).dt.tz_convert(CT).dt.strftime("%b %d").values,
-                        "Opp": (np.where(g.home, "", "@") + g.opp).values, "TOI": g.toi.round(1).values})
+                        "Opp": (np.where(g.home, "", "@") + g.opp).values, "TOI": [logs._mmss(x) if pd.notna(x) else "" for x in g.toi]})
     if r.pos == "G":
         log["SA"], log["Saves"], log["GA"] = g.shots_against.values, g.saves.values, g.goals_against.values
         log["Sv%"] = (g.saves / g.shots_against).values
@@ -320,7 +321,13 @@ def player_window(r, pg: pd.DataFrame, status: str, season: int):
     log["Teammates out"] = [", ".join(n for n in outs[(tm, int(ss))].get(gid, []) if not n.startswith(r["name"] + " ("))
                             or "—" for tm, ss, gid in zip(g.team, g.season, g.game_id)]
     hi = {"sog": "SOG", "saves": "Saves", "blocks": "Blk", "points": "P", "assists": "A", "goals": "G"}[stat]
-    sty = (log.style.format({"TOI": "{:.1f}", "DK line": "{:g}", "Sv%": "{:.3f}"}, na_rep="")
+    for c in ("SOG", "G", "A", "P", "Blk", "SA", "Saves", "GA"):
+        if c in log:
+            log[c] = pd.to_numeric(log[c]).round().astype("Int64")
+    if "Sv%" in log:
+        log["Sv%"] = [f"{x:.3f}".lstrip("0") if pd.notna(x) else "" for x in log["Sv%"]]
+    log["DK line"] = [f"{x:g}" if pd.notna(x) else "" for x in log["DK line"]]
+    sty = (log.style
            .apply(_ou_color, subset=["O/U"])
            .set_properties(subset=[hi], **{"font-weight": "700", "background-color": "rgba(59,130,246,.12)"}))
     st.markdown("**Last 10 games**" + (" (starts)" if r.pos == "G" else ""))
@@ -352,12 +359,15 @@ def lines_window(r, pg: pd.DataFrame):
     opp = pg[pg.player_id == r.player_id].set_index("game_id")
     t = pd.DataFrame({"Date": pd.to_datetime(h.start, utc=True).dt.tz_convert(CT).dt.strftime("%b %d").values,
                       "Opp": [("" if opp.home.get(gid, True) else "@") + str(opp.opp.get(gid, "")) for gid in h.game_id],
-                      "Line": h.line.values, "Under": [fmt_odds(x) for x in h.under], "Actual": h.actual.values,
+                      "Line": [f"{x:g}" for x in h.line], "Under": [fmt_odds(x) for x in h.under],
+                      "Actual": pd.Series(h.actual.values).round().astype("Int64"),
                       "+/-": (h.actual - h.line).values, "O/U": [_ou(a, b) for a, b in zip(h.actual, h.line)],
                       "Proj then": h.proj.round(2).values})
     st.caption(f"Last 10: {(t['O/U'] == 'U').sum()} under, {(t['O/U'] == 'O').sum()} over"
                f" · lines on file through {pd.Timestamp(hist.start.max()).tz_convert(CT):%b %d}")
-    sty = (t.style.format({"Line": "{:g}", "Actual": "{:.0f}", "+/-": "{:+.1f}", "Proj then": "{:.2f}"})
+    t["+/-"] = [f"{x:+.1f}" for x in t["+/-"]]
+    t["Proj then"] = [f"{x:.2f}" if pd.notna(x) else "" for x in t["Proj then"]]
+    sty = (t.style
            .apply(_ou_color, subset=["O/U"]))
     st.dataframe(sty, hide_index=True, width="stretch", height=35 * (len(t) + 1) + 3)
 

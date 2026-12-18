@@ -25,7 +25,8 @@ def team_games(pg: pd.DataFrame) -> pd.DataFrame:
 
 
 def _mmss(m: float) -> str:
-    return f"{int(m)}:{int(round((m % 1) * 60)):02d}"
+    sec = int(round(m * 60))
+    return f"{sec // 60}:{sec % 60:02d}"
 
 
 def regulars(pg: pd.DataFrame, team: str, season: int) -> pd.DataFrame:
