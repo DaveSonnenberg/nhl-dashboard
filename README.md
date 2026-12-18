@@ -39,12 +39,12 @@ and "missed last game" for the player himself. Boxscores can't tell an injury fr
 
 ## Signals
 
-| Signal | Rule | Walk-forward (closing lines, Oct 2023 – Dec 2026) |
+| Signal | Rule | Walk-forward (closing lines, Oct 2023 – Dec 2026, one bet per player: DK line, FD if none) |
 |---|---|---|
-| BET under | Saves, edge ≥10% at DK or FD | +9.1% ROI, 1,065 bets, t=3.2 |
+| BET under | Saves, edge ≥10% at DK or FD | +6.3% ROI, 677 bets, t=1.8 |
 | BET under | Blocks, edge ≥5% at DK | +3.6%, 3,964 bets, t=2.3 |
-| Track under | SOG, edge ≥10% at DK or FD | +3.3%, 2,209 bets, t=1.6 (not proven) |
-| (Track) | SOG, defensemen only | +8.8%, 728 bets, t=2.5, positive every season |
+| Track under | SOG, edge ≥10% at DK or FD | +1.6%, 1,494 bets, t=0.6 (not proven) |
+| (Track) | SOG, defensemen only | +4.9%, 486 bets, t=1.1 |
 
 Saves: the backtest only graded confirmed starters. Confirm the starter before betting.
 Line timing: betting early gains nothing for saves and blocks; SOG unders gained ~2 points from the

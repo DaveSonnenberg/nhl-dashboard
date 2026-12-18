@@ -31,9 +31,9 @@ MARKET_ORDER = ["player_shots_on_goal", "player_total_saves", "player_blocked_sh
                 "player_points", "player_assists", "player_goals"]
 SIGNAL_HELP = ("**BET under**: saves unders with edge ≥10% at DK or FD, and DK blocks unders with edge ≥5%. "
                "In the walk-forward backtest (closing lines, Oct 2023–Dec 2026, each season fit only on earlier ones) "
-               "these returned +9.1% (1,065 bets, t=3.2) and +3.6% (3,964 bets, t=2.3). "
-               "**Track under**: SOG unders with edge ≥10%: +3.3% at close (2,209 bets, t=1.6), not proven. "
-               "Defensemen only: +8.8% (728 bets, t=2.5), positive every season; tracked, not yet a BET rule. "
+               "these returned +6.3% (677 bets, t=1.8) and +3.6% (3,964 bets, t=2.3), one bet per player (DK line, FD if none). "
+               "**Track under**: SOG unders with edge ≥10%: +1.6% at close (1,494 bets, t=0.6), not proven. "
+               "Defensemen only: +4.9% (486 bets, t=1.1); tracked, not a BET rule. "
                "Morning SOG lines added ~2 points, only in the last two seasons.")
 
 
@@ -426,12 +426,16 @@ def opp_window(r, pg: pd.DataFrame, status: str, season: int):
 # ==========================================================================
 def render_track():
     h = nhl_data.history()
-    st.caption("Walk-forward backtest on closing lines (15 min before puck drop), DraftKings + FanDuel main lines. "
+    # one bet per player and game: the DraftKings line, FanDuel only if DK had none (rules that allow FD)
+    h = h.assign(_bk=h.book.map({"DraftKings": 0, "FanDuel": 1}))
+    st.caption("Walk-forward backtest on closing lines (15 min before puck drop), one bet per player and game at the DraftKings "
+               "main line (FanDuel if DK had none). "
                "Each season's model was fit only on earlier seasons; 2023-24 is the clean holdout. "
                "Same model and parameters the Props tab uses.")
     rows, curves = [], []
     for mk, (lo, books, kind) in PJ.RULES.items():
-        d = h[(h.market == mk) & (h.side == "under") & (h.edge >= lo) & h.book.isin(books)].sort_values("start")
+        d = h[(h.market == mk) & h.book.isin(books)].sort_values("_bk").drop_duplicates(["game_id", "player_id"])
+        d = d[(d.side == "under") & (d.edge >= lo)].sort_values("start")
         name = f"{LABEL[mk]} under, edge ≥{lo:.0%} ({'/'.join('DK' if b == 'DraftKings' else 'FD' for b in books)}) · {kind}"
         for s, x in list(d.groupby("season")) + [("All", d)]:
             lab = s if s == "All" else f"{str(s)[:4]}-{str(s)[6:]}"
@@ -440,7 +444,8 @@ def render_track():
                              ROI=x.pnl.mean(), t=x.pnl.mean() / se if se else np.nan, Units=x.pnl.sum()))
         curves.append(d.assign(Rule=LABEL[mk], units=d.pnl.cumsum(), n=np.arange(1, len(d) + 1)))
     pos = nhl_data.player_pos()
-    d = h[(h.market == "player_shots_on_goal") & (h.side == "under") & (h.edge >= .10) & h.book.isin(["DraftKings", "FanDuel"])]
+    d = h[(h.market == "player_shots_on_goal") & h.book.isin(["DraftKings", "FanDuel"])].sort_values("_bk").drop_duplicates(["game_id", "player_id"])
+    d = d[(d.side == "under") & (d.edge >= .10)]
     d = d[d.player_id.map(pos) == "D"].sort_values("start")
     for s, x in list(d.groupby("season")) + [("All", d)]:
         lab = s if s == "All" else f"{str(s)[:4]}-{str(s)[6:]}"

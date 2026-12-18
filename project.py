@@ -23,8 +23,8 @@ MARKET = {"player_shots_on_goal": ("SOG", "sog"), "player_total_saves": ("Saves"
           "player_assists": ("Assists", "assists"), "player_goals": ("Goals", "goals")}
 STAT_OPP = {"blocks": "team_sog", "points": "ga", "assists": "ga", "goals": "ga"}
 # Betting rules from the walk-forward backtest (unders, closing lines, Oct 2023 - Dec 2026):
-#   saves u 10%+ (DK/FD) +9.1% ROI, t=3.2 | blocks u 5%+ DK +3.6%, t=2.3 | SOG u 10%+ +3.3%, t=1.6 (not proven;
-#   defensemen only +8.8%, t=2.5)
+#   one bet per player (DK, else FD): saves u 10%+ +6.3% ROI, t=1.8 | blocks u 5%+ DK +3.6%, t=2.3 |
+#   SOG u 10%+ +1.6%, t=0.6 (not proven; defensemen only +4.9%, t=1.1)
 RULES = {"player_total_saves": (0.10, ("DraftKings", "FanDuel"), "BET"),
          "player_blocked_shots": (0.05, ("DraftKings",), "BET"),
          "player_shots_on_goal": (0.10, ("DraftKings", "FanDuel"), "Track")}
