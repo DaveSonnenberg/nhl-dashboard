@@ -1,0 +1,55 @@
+{
+ "skater": {
+  "toi_hl": 3,
+  "rate_hl": 40,
+  "k_rate": 100,
+  "opp_hl": 10,
+  "opp_alpha": 0.75,
+  "home": 0.02
+ },
+ "stats": {
+  "blocks": {
+   "toi_hl": 3,
+   "rate_hl": 60,
+   "k_rate": 250,
+   "opp_hl": 25,
+   "opp_alpha": 0.75
+  },
+  "points": {
+   "toi_hl": 2,
+   "rate_hl": 100,
+   "k_rate": 250,
+   "opp_hl": 25,
+   "opp_alpha": 0.5
+  },
+  "assists": {
+   "toi_hl": 2,
+   "rate_hl": 100,
+   "k_rate": 250,
+   "opp_hl": 25,
+   "opp_alpha": 0.5
+  },
+  "goals": {
+   "toi_hl": 2,
+   "rate_hl": 100,
+   "k_rate": 500,
+   "opp_hl": 25,
+   "opp_alpha": 0.5
+  }
+ },
+ "goalie": {
+  "sv_hl": 40,
+  "k_sv": 500,
+  "sa_mult": 0.955,
+  "opp_hl": 25
+ },
+ "disp": {
+  "sog": 20,
+  "blocks": 12,
+  "points": null,
+  "assists": 100,
+  "goals": null
+ },
+ "sres": 7.202,
+ "fit_on": "2022-23 through 2025-26 (walk-forward params for 2026-27)"
+}

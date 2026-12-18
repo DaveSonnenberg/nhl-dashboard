@@ -1,0 +1,96 @@
+"""NHL SOG and goalie-saves projections. Every feature for a game uses only earlier games."""
+import numpy as np, pandas as pd
+
+P = dict(toi_hl=3, rate_hl=40, k_rate=250, opp_hl=25, opp_alpha=1.0, own_hl=25,
+         gk_hl=40, k_sv=1500, home=0.0, sv_hl=60, sa_mult=0.955)
+
+def _ewm_prev(g, col, hl):
+    # exponentially weighted mean of a column over each group's *previous* rows
+    return g[col].transform(lambda s: s.shift(1).ewm(halflife=hl, min_periods=1).mean())
+
+def _pit(df, num, den, by=None):
+    """Point-in-time ratio sum(num)/sum(den) over rows with a strictly earlier `start` (per `by` group).
+    Same-start rows never see each other. Only the very first start date in the data is back-filled."""
+    keys = ([by] if by else []) + ["start"]
+    a = df.groupby(keys, sort=True)[[num, den]].sum()
+    c = a.groupby(level=0).cumsum().groupby(level=0).shift(1) if by else a.cumsum().shift(1)
+    r = (c[num] / c[den]).rename("_r")
+    r = r.groupby(level=0).bfill() if by else r.bfill()
+    return df[keys].merge(r.reset_index(), on=keys, how="left")["_r"].values
+
+def _league_mean(t, col, K=100):
+    """Season-to-date league mean of `col` from strictly earlier games, shrunk toward the all-history
+    point-in-time mean with K pseudo team-games. Never 0/NaN on opening night."""
+    t = t.assign(_one=1.0)
+    allh = _pit(t, col, "_one")
+    a = t.groupby(["season", "start"], sort=True)[[col, "_one"]].sum()
+    c = a.groupby(level=0).cumsum().groupby(level=0).shift(1).fillna(0).reset_index()
+    m = t[["season", "start"]].merge(c, on=["season", "start"], how="left")
+    return (m[col].values + K * allh) / (m["_one"].values + K)
+
+def team_games(pg):
+    t = pg.drop_duplicates(["game_id", "team"])[["game_id", "start", "season", "team", "opp", "home", "team_sog", "opp_sog"]]
+    return t.sort_values("start").reset_index(drop=True)
+
+def team_feats(pg, p=P):
+    t = team_games(pg)
+    g = t.groupby("team")
+    t["sog_for"] = _ewm_prev(g, "team_sog", p["opp_hl"])      # shots a team generates
+    t["sog_agst"] = _ewm_prev(g, "opp_sog", p["opp_hl"])      # shots a team allows
+    t["lg"] = _league_mean(t, "team_sog")
+    o = t[["game_id", "team", "sog_for", "sog_agst"]].rename(columns={"team": "opp", "sog_for": "opp_sog_for", "sog_agst": "opp_sog_agst"})
+    return t.merge(o, on=["game_id", "opp"])
+
+def skater_proj(pg, p=P):
+    s = pg[(pg.pos != "G") & (pg.toi > 0)].sort_values("start").copy()
+    g = s.groupby("player_id")
+    s["n_prev"] = g.cumcount()
+    s["toi_p"] = _ewm_prev(g, "toi", p["toi_hl"])
+    w_sog = _ewm_prev(g, "sog", p["rate_hl"]); w_toi = _ewm_prev(g, "toi", p["rate_hl"])
+    # shrink player's shots/min toward position mean with k_rate pseudo-minutes
+    prior = pd.Series(_pit(s, "sog", "toi", by="pos"), index=s.index)  # point-in-time position rate
+    eff_min = w_toi * np.minimum(s.n_prev, 3 * p["rate_hl"])
+    s["rate"] = (w_sog * np.minimum(s.n_prev, 3 * p["rate_hl"]) + p["k_rate"] * prior) / (eff_min + p["k_rate"])
+    s.loc[s.n_prev == 0, "rate"] = prior
+    tf = team_feats(pg, p)[["game_id", "team", "opp_sog_agst", "lg"]]
+    s = s.merge(tf, on=["game_id", "team"], how="left")
+    opp = (s.opp_sog_agst / s.lg).fillna(1.0) ** p["opp_alpha"]
+    s["proj"] = s.toi_p * s.rate * opp * np.where(s.home, 1 + p["home"], 1 - p["home"])
+    return s[s.n_prev > 0]
+
+def goalie_proj(pg, p=P):
+    tf = team_feats(pg, p)
+    tf["shots_exp"] = tf.sog_agst * tf.opp_sog_for / tf.lg      # shots this team should face
+    G = pg[(pg.pos == "G") & (pg.starter == True)].sort_values("start").copy()
+    G["sv_rate"] = G.saves / G.shots_against.where(G.shots_against > 0)
+    g = G.groupby("player_id")
+    G["n_prev"] = g.cumcount()
+    ws = _ewm_prev(g, "saves", p["sv_hl"]); wa = _ewm_prev(g, "shots_against", p["sv_hl"])
+    G["lg_sv"] = lg_sv = _pit(G, "saves", "shots_against")  # point-in-time league save %
+    n = np.minimum(G.n_prev, 3 * p["sv_hl"])
+    G["svp"] = (ws * n + p["k_sv"] * lg_sv) / (wa * n + p["k_sv"])
+    G.loc[G.n_prev == 0, "svp"] = G.loc[G.n_prev == 0, "lg_sv"]
+    G = G.merge(tf[["game_id", "team", "shots_exp", "sog_agst"]], on=["game_id", "team"], how="left")
+    G["shots_p"] = G.shots_exp.fillna(G.sog_agst) * p["sa_mult"]  # starter share + calibration, fit on 2022-24
+    G["proj"] = G.shots_p * G.svp
+    return G[G.n_prev > 0]
+
+def skater_stat_proj(pg, stat, opp_col, rate_hl=40, k_rate=250, toi_hl=3, opp_hl=25, opp_alpha=1.0):
+    """Generic: projected TOI x shrunk per-minute rate of `stat` x opponent factor.
+    opp_col: per-game team-level column of what the opponent allows ('ga' goals against, 'opp_sog' shots against)."""
+    s = pg[(pg.pos != "G") & (pg.toi > 0)].sort_values("start").copy()
+    if stat == "assists": s["assists"] = s.points - s.goals
+    g = s.groupby("player_id"); s["n_prev"] = g.cumcount()
+    s["toi_p"] = _ewm_prev(g, "toi", toi_hl)
+    w_y = _ewm_prev(g, stat, rate_hl); w_t = _ewm_prev(g, "toi", rate_hl)
+    prior = pd.Series(_pit(s, stat, "toi", by="pos"), index=s.index)
+    n = np.minimum(s.n_prev, 3 * rate_hl)
+    s["rate"] = (w_y * n + k_rate * prior) / (w_t * n + k_rate)
+    s.loc[s.n_prev == 0, "rate"] = prior
+    t = team_games(pg).merge(pg.drop_duplicates(["game_id", "team"])[["game_id", "team", "ga"]], on=["game_id", "team"])
+    tg = t.groupby("team"); t["allow"] = _ewm_prev(tg, opp_col, opp_hl)
+    t["lg"] = _league_mean(t, opp_col)
+    o = t[["game_id", "team", "allow", "lg"]].rename(columns={"team": "opp"})
+    s = s.merge(o, on=["game_id", "opp"], how="left")
+    s["proj"] = s.toi_p * s.rate * ((s.allow / s.lg).fillna(1.0) ** opp_alpha)
+    return s[s.n_prev > 0]
