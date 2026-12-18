@@ -2,7 +2,7 @@
 import numpy as np, pandas as pd
 
 P = dict(toi_hl=3, rate_hl=40, k_rate=250, opp_hl=25, opp_alpha=1.0, own_hl=25,
-         gk_hl=40, k_sv=1500, home=0.0, sv_hl=60, sa_mult=0.955)
+         gk_hl=40, k_sv=1500, home=0.0, sv_hl=60, sa_mult=0.955, pos_alpha=0.0, pos_alpha_d=None, pos_hl=25)
 
 def _ewm_prev(g, col, hl):
     # exponentially weighted mean of a column over each group's *previous* rows
@@ -41,6 +41,23 @@ def team_feats(pg, p=P):
     o = t[["game_id", "team", "sog_for", "sog_agst"]].rename(columns={"team": "opp", "sog_for": "opp_sog_for", "sog_agst": "opp_sog_agst"})
     return t.merge(o, on=["game_id", "opp"])
 
+GRP = {"D": "D", "C": "C", "L": "W", "R": "W"}
+
+def pos_share(pg, hl=25):
+    """Per defending team and game: its point-in-time share of opponent SOG that went to each position group
+    (D, C, W = wings), EWM over its previous games, relative to the league's point-in-time share. 1.0 = league."""
+    sk = pg[(pg.pos != "G") & (pg.toi > 0)].assign(grp=lambda d: d.pos.map(GRP))
+    a = sk.groupby(["game_id", "opp", "start", "grp"]).sog.sum().unstack("grp").reindex(columns=["C", "D", "W"]).fillna(0)
+    a = a.reset_index().sort_values("start").reset_index(drop=True)
+    a["tot"] = a[["C", "D", "W"]].sum(1)
+    g = a.groupby("opp")
+    ew = {c: g[c].transform(lambda s: s.shift(1).ewm(halflife=hl, min_periods=1).mean()) for c in ["C", "D", "W", "tot"]}
+    out = []
+    for c in ["C", "D", "W"]:
+        lg = _pit(a, c, "tot")
+        out.append(pd.DataFrame({"game_id": a.game_id, "opp": a.opp, "grp": c, "pos_dev": (ew[c] / ew["tot"]) / lg}))
+    return pd.concat(out, ignore_index=True)
+
 def skater_proj(pg, p=P):
     s = pg[(pg.pos != "G") & (pg.toi > 0)].sort_values("start").copy()
     g = s.groupby("player_id")
@@ -56,6 +73,11 @@ def skater_proj(pg, p=P):
     s = s.merge(tf, on=["game_id", "team"], how="left")
     opp = (s.opp_sog_agst / s.lg).fillna(1.0) ** p["opp_alpha"]
     s["proj"] = s.toi_p * s.rate * opp * np.where(s.home, 1 + p["home"], 1 - p["home"])
+    if p.get("pos_alpha", 0) or p.get("pos_alpha_d"):   # opponent's shot mix by position (D / C / wings)
+        s["grp"] = s.pos.map(GRP)
+        s = s.merge(pos_share(pg, p.get("pos_hl", 25)), on=["game_id", "opp", "grp"], how="left")
+        a_d = p["pos_alpha"] if p.get("pos_alpha_d") is None else p["pos_alpha_d"]   # separate exponent for D
+        s["proj"] = s.proj * s.pos_dev.fillna(1.0).clip(0.5, 2.0) ** np.where(s.grp == "D", a_d, p["pos_alpha"])
     return s[s.n_prev > 0]
 
 def goalie_proj(pg, p=P):

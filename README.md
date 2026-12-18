@@ -1,7 +1,8 @@
 # NHL Props Dashboard
 
 Today's NHL player-prop projections against live sportsbook lines, with the betting signals that held up
-in the walk-forward backtest. Same model, parameters and outcome distributions as the backtest
+in the walk-forward backtest. SOG projections for defensemen adjust for the opponent's share of shots allowed to D (a stable team trait).
+Same model, parameters and outcome distributions as the backtest
 (`data/params.json` = parameters fit on 2022-23 through 2025-26 for 2026-27).
 
 ## Deploy (one time, ~10 min)
@@ -42,7 +43,8 @@ and "missed last game" for the player himself. Boxscores can't tell an injury fr
 |---|---|---|
 | BET under | Saves, edge ≥10% at DK or FD | +9.1% ROI, 1,065 bets, t=3.2 |
 | BET under | Blocks, edge ≥5% at DK | +3.6%, 3,964 bets, t=2.3 |
-| Track under | SOG, edge ≥10% at DK or FD | +1.5%, 2,078 bets, t=0.7 (not proven) |
+| Track under | SOG, edge ≥10% at DK or FD | +3.3%, 2,209 bets, t=1.6 (not proven) |
+| (Track) | SOG, defensemen only | +8.8%, 728 bets, t=2.5, positive every season |
 
 Saves: the backtest only graded confirmed starters. Confirm the starter before betting.
 Line timing: betting early gains nothing for saves and blocks; SOG unders gained ~2 points from the

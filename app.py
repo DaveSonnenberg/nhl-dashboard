@@ -32,8 +32,9 @@ MARKET_ORDER = ["player_shots_on_goal", "player_total_saves", "player_blocked_sh
 SIGNAL_HELP = ("**BET under**: saves unders with edge ≥10% at DK or FD, and DK blocks unders with edge ≥5%. "
                "In the walk-forward backtest (closing lines, Oct 2023–Dec 2026, each season fit only on earlier ones) "
                "these returned +9.1% (1,065 bets, t=3.2) and +3.6% (3,964 bets, t=2.3). "
-               "**Track under**: SOG unders with edge ≥10%: +1.5% at close (t=0.7), not proven; "
-               "+2.1% when taken from the morning line, with the gain only in the last two seasons.")
+               "**Track under**: SOG unders with edge ≥10%: +3.3% at close (2,209 bets, t=1.6), not proven. "
+               "Defensemen only: +8.8% (728 bets, t=2.5), positive every season; tracked, not yet a BET rule. "
+               "Morning SOG lines added ~2 points, only in the last two seasons.")
 
 
 def fmt_odds(a) -> str:
@@ -85,6 +86,11 @@ def recent_form(pg: pd.DataFrame, hist: pd.DataFrame, bd: pd.DataFrame) -> pd.Da
 @st.cache_data(ttl=3 * 3600, show_spinner=False)
 def team_absences(_pg: pd.DataFrame, pg_status: str, team: str, season: int) -> dict:
     return logs.absences(_pg, team, season)
+
+
+@st.cache_data(ttl=3 * 3600, show_spinner=False)
+def pos_table(_pg: pd.DataFrame, pg_status: str, grp: str, season: int) -> pd.DataFrame:
+    return logs.pos_allows(_pg, grp, season)
 
 
 @st.cache_data(ttl=3 * 3600, show_spinner=False)
@@ -184,7 +190,10 @@ def render_props():
             missed |= ids
     bd["flag_txt"] = [flags(r, last_out, {"missed": missed}) for r in bd.itertuples()]
     ot = opp_table(pg, status, market, season)
-    bd["opp_txt"] = [f"{o} {ot.val[o]:.1f} ({ordinal(int(ot['rank'][o]))})" if o in ot.index else o for o in bd.opp]
+    od = pos_table(pg, status, "D", season) if market == "player_shots_on_goal" else None
+    bd["opp_txt"] = [(f"{o} D {od.val[o]:.1f} ({ordinal(int(od['rank'][o]))})" if od is not None and pos == "D" and o in od.index
+                      else f"{o} {ot.val[o]:.1f} ({ordinal(int(ot['rank'][o]))})" if o in ot.index else o)
+                     for o, pos in zip(bd.opp, bd.pos)]
 
     v = bd
     if only:
@@ -230,6 +239,9 @@ def render_props():
     st.caption(f"{len(games)} games · {len(t)} {LABEL[market]} props · {rule_txt} · {status} · "
                f"Odds API credits left: {usage.get('remaining') or '—'}")
     opp_help = logs.OPP_STAT[market][2] + ", last 10 games (rank of 32: 1st = fewest). Click for the opponent's games."
+    if market == "player_shots_on_goal":
+        opp_help += (" Defensemen: shots the opponent allows to defensemen only ('D'). Teams' share of shots allowed to "
+                     "D is a stable trait and the SOG projection now adjusts D-men for it; forwards showed no such effect.")
     event = st.dataframe(sty, hide_index=True, width="stretch", height=min(35 * (len(t) + 1) + 3, 720),
                          on_select="rerun", selection_mode=["single-row", "single-cell"], key=f"pr_table_{market}",
                          column_config={
@@ -388,11 +400,23 @@ def opp_window(r, pg: pd.DataFrame, status: str, season: int):
                       "vs": (np.where(last.home, "", "@") + last.opp).values,
                       "SF": last.team_sog.values, "SA": last.opp_sog.values, "GF": last.gf.values, "GA": last.ga.values,
                       f"{r.opp} out": [", ".join(outs.get(g, [])) or "—" for g in last.game_id]})
+    if r.market == "player_shots_on_goal":
+        sp = logs.shots_by_pos(pg)
+        sp_s = sp[(sp.team == r.opp) & (sp.season == season)]
+        lg = sp[(sp.season == season) & (sp.game_type == 2)][["C", "W", "D"]].sum()
+        lg_sh = lg / lg.sum()
+        l10 = sp_s.tail(10)[["C", "W", "D"]].sum(); l10_sh = l10 / max(l10.sum(), 1)
+        ss = sp_s[["C", "W", "D"]].sum(); ss_sh = ss / max(ss.sum(), 1)
+        st.markdown("Share of shots allowed by position · last 10 / season / league: " + " · ".join(
+            f"**{logs.GRP_LABEL[k]}** {l10_sh[k]:.0%} / {ss_sh[k]:.0%} / {lg_sh[k]:.0%}" for k in ["C", "W", "D"]))
+        pos = sp_s.set_index("game_id")
+        for k, lab in (("C", "SA C"), ("W", "SA W"), ("D", "SA D")):
+            t.insert(t.columns.get_loc("GF"), lab, [int(pos[k].get(g, 0)) for g in last.game_id])
     hi = {"opp_sog": "SA", "team_sog": "SF", "ga": "GA"}[col]
     sty = t.style.set_properties(subset=[hi], **{"font-weight": "700", "background-color": "rgba(59,130,246,.12)"})
     st.dataframe(sty, hide_index=True, width="stretch", height=35 * (len(t) + 1) + 3,
                  column_config={f"{r.opp} out": st.column_config.TextColumn(width=420)})
-    st.caption("SF/SA = shots on goal for/against, GF/GA = goals. Highlighted = the stat the model's opponent factor uses for "
+    st.caption("SF/SA = shots on goal for/against (SA C / W / D = shots allowed to centers, wings, defensemen), GF/GA = goals. Highlighted = the stat the model's opponent factor uses for "
                f"{LABEL[r.market]}. Out = {r.opp} regulars who did not dress (boxscores; injury or scratch).")
 
 
@@ -415,6 +439,15 @@ def render_track():
             rows.append(dict(Rule=name, Season=lab, Bets=len(x), Hit=x.win.mean() if "win" in x else (x.res == "under").mean(),
                              ROI=x.pnl.mean(), t=x.pnl.mean() / se if se else np.nan, Units=x.pnl.sum()))
         curves.append(d.assign(Rule=LABEL[mk], units=d.pnl.cumsum(), n=np.arange(1, len(d) + 1)))
+    pos = nhl_data.player_pos()
+    d = h[(h.market == "player_shots_on_goal") & (h.side == "under") & (h.edge >= .10) & h.book.isin(["DraftKings", "FanDuel"])]
+    d = d[d.player_id.map(pos) == "D"].sort_values("start")
+    for s, x in list(d.groupby("season")) + [("All", d)]:
+        lab = s if s == "All" else f"{str(s)[:4]}-{str(s)[6:]}"
+        se = x.pnl.std() / np.sqrt(len(x)) if len(x) > 1 else np.nan
+        rows.append(dict(Rule="SOG under, edge ≥10% (DK/FD), defensemen only · Track", Season=lab, Bets=len(x),
+                         Hit=(x.res == "under").mean(), ROI=x.pnl.mean(), t=x.pnl.mean() / se if se else np.nan, Units=x.pnl.sum()))
+    curves.append(d.assign(Rule="SOG (D only)", units=d.pnl.cumsum(), n=np.arange(1, len(d) + 1)))
     t = pd.DataFrame(rows)
     st.dataframe(t.style.format({"Hit": "{:.1%}", "ROI": "{:+.1%}", "t": "{:.1f}", "Units": "{:+.1f}"}),
                  hide_index=True, width="stretch", height=35 * (len(t) + 1) + 3)

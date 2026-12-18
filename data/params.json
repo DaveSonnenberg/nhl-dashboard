@@ -5,7 +5,10 @@
   "k_rate": 100,
   "opp_hl": 10,
   "opp_alpha": 0.75,
-  "home": 0.02
+  "home": 0.02,
+  "pos_alpha": 0.0,
+  "pos_alpha_d": 0.5,
+  "pos_hl": 50
  },
  "stats": {
   "blocks": {
@@ -51,5 +54,5 @@
   "goals": null
  },
  "sres": 7.202,
- "fit_on": "2022-23 through 2025-26 (walk-forward params for 2026-27)"
+ "fit_on": "2022-23 through 2025-26 (walk-forward params for 2026-27; SOG includes the D-man position factor)"
 }

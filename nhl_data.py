@@ -112,3 +112,10 @@ def nhl_game_ids(d0: date, d1: date) -> pd.DataFrame:
         return s[["game_id", "home", "away", "start", "season", "game_type"]] if len(s) else s
     except Exception:
         return pd.DataFrame(columns=["game_id", "home", "away", "start", "season", "game_type"])
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def player_pos() -> pd.Series:
+    """player_id -> most recent position."""
+    pg = pd.read_parquet(DATA / "player_games.parquet", columns=["player_id", "pos", "start"])
+    return pg.sort_values("start").drop_duplicates("player_id", keep="last").set_index("player_id").pos

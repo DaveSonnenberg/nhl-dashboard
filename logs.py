@@ -92,3 +92,25 @@ def opp_allows(pg: pd.DataFrame, market: str, season: int, n: int = 10) -> pd.Da
     a["rank"] = a.val.rank(method="min").astype(int)
     a["n_teams"] = len(a)
     return a.set_index("team")
+
+
+GRP = {"D": "D", "C": "C", "L": "W", "R": "W"}
+GRP_LABEL = {"D": "D", "C": "C", "W": "wings"}
+
+
+def shots_by_pos(pg: pd.DataFrame) -> pd.DataFrame:
+    """Per team-game: shots on goal the team ALLOWED, split by the shooter's position (C, W = wings, D)."""
+    sk = pg[(pg.pos != "G") & (pg.toi > 0)].assign(grp=lambda d: d.pos.map(GRP))
+    a = sk.groupby(["game_id", "opp", "season", "game_type", "start", "grp"]).sog.sum().unstack("grp")
+    a = a.reindex(columns=["C", "W", "D"]).fillna(0).reset_index().rename(columns={"opp": "team"})
+    return a.sort_values("start").reset_index(drop=True)
+
+
+def pos_allows(pg: pd.DataFrame, grp: str, season: int, n: int = 10) -> pd.DataFrame:
+    """Per team: last-n average of shots allowed to one position group, and rank (1 = fewest)."""
+    a = shots_by_pos(pg)
+    a = a[(a.season == season) & (a.game_type == 2)]
+    r = a.groupby("team").tail(n).groupby("team")[grp].mean().rename("val").reset_index()
+    r["rank"] = r.val.rank(method="min").astype(int)
+    r["n_teams"] = len(r)
+    return r.set_index("team")
