@@ -7,6 +7,7 @@ API can't be reached, the app keeps working on the committed history and says ho
 from __future__ import annotations
 
 import concurrent.futures as cf
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -19,10 +20,21 @@ NHL = "https://api-web.nhle.com/v1"
 DONE = {"OFF", "FINAL"}
 
 
-def _get(url: str) -> dict:
-    r = requests.get(url, timeout=20)
-    r.raise_for_status()
-    return r.json()
+def _get(url: str, tries: int = 5) -> dict:
+    """GET with backoff: the NHL API answers 429 when hit too fast."""
+    for k in range(tries):
+        try:
+            r = requests.get(url, timeout=20)
+        except requests.RequestException:
+            if k == tries - 1:
+                raise
+            time.sleep(2 * (k + 1))
+            continue
+        if r.status_code in (429, 500, 502, 503, 504) and k < tries - 1:
+            time.sleep(float(r.headers.get("Retry-After") or 3 * (k + 1)))
+            continue
+        r.raise_for_status()
+        return r.json()
 
 
 def schedule_range(d0: date, d1: date) -> pd.DataFrame:
@@ -67,7 +79,7 @@ def _fetch_new(pg: pd.DataFrame) -> pd.DataFrame:
         return pg.iloc[:0]
     todo = s[s.state.isin(DONE) & s.game_type.isin([2, 3]) & ~s.game_id.isin(pg.game_id)]
     rows = []
-    with cf.ThreadPoolExecutor(6) as ex:
+    with cf.ThreadPoolExecutor(3) as ex:
         for srow, b in zip(todo.to_dict("records"),
                            ex.map(lambda g: _get(f"{NHL}/gamecenter/{g}/boxscore"), todo.game_id)):
             rows += parse_box(b, srow)

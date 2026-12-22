@@ -9,11 +9,14 @@ Same model, parameters and outcome distributions as the backtest
 
 1. **Connect Streamlit.** share.streamlit.io → *Create app* → *Deploy a public app from GitHub* → repo
    `DaveSonnenberg/nhl-dashboard`, branch `main`, main file `app.py` → Deploy.
-2. **Add the key.** App → *Settings* → *Secrets*:
+2. **Add the keys.** App → *Settings* → *Secrets*:
    ```
    ODDS_API_KEY = "your key"
+   GITHUB_TOKEN = "github_pat_..."
    ```
-   The key lives only in Streamlit's Secrets, never in this repo.
+   The keys live only in Streamlit's Secrets, never in this repo. `GITHUB_TOKEN` is for the **History** button:
+   a fine-grained token (github.com → Settings → Developer settings → Fine-grained tokens) for this repo only,
+   with *Contents: Read and write*.
 3. First load takes ~1–2 minutes while packages install.
 
 Run locally: `pip install -r requirements.txt`, then `ODDS_API_KEY=... streamlit run app.py`.
@@ -34,6 +37,10 @@ Click to open:
 **Flags / out**: the NHL API has no injury report, so "out" = a regular who did not dress (forwards 14:00+ TOI,
 defense 17:00+, goalies with 40%+ of starts that season). Flags show each team's absences from its most recent game,
 and "missed last game" for the player himself. Boxscores can't tell an injury from a healthy scratch.
+
+**History** (popover next to Lines ↻): lists finished games whose closing lines aren't in the line history yet,
+with the credit cost (~60 a game). *Pull and save* pulls their lines from 15 minutes before puck drop, grades them
+with the same model, and commits the history to GitHub so it survives restarts. Click it a few times a week.
 
 **Track record**: walk-forward results by season and cumulative units for each rule.
 

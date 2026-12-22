@@ -139,7 +139,7 @@ def render_props():
         return
 
     days = sorted(ev.day_ct.unique())
-    f1, f2, f3, f4, f5, f6 = st.columns([1.3, 4.2, 1.1, 1.4, 1.6, 1], vertical_alignment="bottom")
+    f1, f2, f3, f4, f5, f6, f7 = st.columns([1.3, 4.2, 1.1, 1.4, 1.5, 1, 1.1], vertical_alignment="bottom")
     day = f1.selectbox("Date", days, format_func=lambda d: f"{d:%a %b %d}", key="pr_day")
     market = f2.segmented_control("Market", MARKET_ORDER, default=MARKET_ORDER[0], format_func=LABEL.get,
                                   key="pr_mk", help="Points, assists and goals lost money in every backtest; shown for reference.")
@@ -152,6 +152,11 @@ def render_props():
     if f6.button("Lines ↻", help="Pull fresh lines (~6 credits a game). Lines are otherwise cached 30 minutes."):
         st.session_state.nonce += 1
         st.rerun()
+    import lines_refresh
+    if lines_refresh.render(f7):
+        nhl_data.history.clear()
+        nhl_data.player_games.clear()
+        nhl_data.player_pos.clear()
 
     pg, status = nhl_data.player_games()
     proj = projections(pg, status, games[["game_id", "start", "home", "away"]])
