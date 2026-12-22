@@ -23,11 +23,12 @@ MARKET = {"player_shots_on_goal": ("SOG", "sog"), "player_total_saves": ("Saves"
           "player_assists": ("Assists", "assists"), "player_goals": ("Goals", "goals")}
 STAT_OPP = {"blocks": "att", "points": "ga", "assists": "ga", "goals": "ga"}   # blocks: opponent SOG + its shots blocked
 # Betting rules from the walk-forward backtest (unders, closing lines, Oct 2023 - Dec 2026):
-#   one bet per player (DK, else FD): saves u 10%+ +5.9% ROI, t=1.6 | blocks u 5%+ DK +5.7%, t=3.6 (attempts + rink) |
-#   SOG u 10%+ +1.6%, t=0.6 (not proven; defensemen only +4.9%, t=1.1)
-RULES = {"player_total_saves": (0.10, ("DraftKings", "FanDuel"), "BET"),
+#   one bet per player at DK: saves u 10%+ +6.6% ROI, t=1.8 | blocks u 5%+ +5.7%, t=3.6 (attempts + rink) |
+#   SOG u 10%+ +0.8%, t=0.3 (not proven; defensemen only +4.4%, t=0.9)
+# Edge, P(under) and signals use the DraftKings line only (Dave bets at DK; other books are information).
+RULES = {"player_total_saves": (0.10, ("DraftKings",), "BET"),
          "player_blocked_shots": (0.05, ("DraftKings",), "BET"),
-         "player_shots_on_goal": (0.10, ("DraftKings", "FanDuel"), "Track")}
+         "player_shots_on_goal": (0.10, ("DraftKings",), "Track")}
 ALIAS = {"Yegor Chinakhov": "Egor Chinakhov", "Nikita Grebyonkin": "Nikita Grebenkin"}  # book -> NHL spelling
 
 
@@ -148,19 +149,12 @@ def board(priced: pd.DataFrame, proj: pd.DataFrame) -> pd.DataFrame:
     base = base.merge(bu[key + ["book", "line", "under"]].rename(columns={"book": "best_book", "line": "best_line",
                                                                            "under": "best_under"}), on=key, how="left")
     base["n_books"] = base.merge(priced.groupby(key).book.nunique().rename("n").reset_index(), on=key, how="left")["n"].values
-    sig, edge = [], []
+    base["edge"] = base.dk_edge_under          # DraftKings line only
+    sig = []
     for r in base.itertuples():
         rule = RULES.get(r.market)
-        if rule:
-            lo, books, kind = rule
-            es = [e for bk, e in (("DraftKings", r.dk_edge_under), ("FanDuel", r.fd_edge_under)) if bk in books and pd.notna(e)]
-        else:
-            lo, kind = None, None
-            es = [e for e in (r.dk_edge_under, r.fd_edge_under) if pd.notna(e)]
-        e = max(es) if es else np.nan
-        edge.append(e)
-        sig.append(f"{kind} under" if rule and pd.notna(e) and e >= lo else "")
-    base["edge"], base["signal"] = edge, sig
+        sig.append(f"{rule[2]} under" if rule and pd.notna(r.edge) and r.edge >= rule[0] else "")
+    base["signal"] = sig
     return base
 
 

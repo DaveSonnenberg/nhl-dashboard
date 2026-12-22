@@ -28,7 +28,7 @@ Run locally: `pip install -r requirements.txt`, then `ODDS_API_KEY=... streamlit
 **Props**: one market at a time (SOG, Saves, Blocks, Points, Assists, Goals) for the chosen date's games,
 every player with a posted line. Columns: opponent stat for that market (last 10, rank of 32), projection (green =
 below the DK line, red = above), DK and FD lines with under price, best under price at the DK line across books,
-model P(under), edge (green = BET signal, amber = Track), last-10 average, last-10 vs DK closing lines, and Flags.
+model P(under) and edge at the DraftKings line (green = BET signal, amber = Track; FD and Best U are information only), last-10 average, last-10 vs DK closing lines, and Flags.
 **Lines ↻** pulls fresh lines (~6 credits a game); otherwise lines are cached 30 minutes.
 
 Click to open:
@@ -48,12 +48,12 @@ with the same model, and commits the history to GitHub so it survives restarts. 
 
 ## Signals
 
-| Signal | Rule | Walk-forward (closing lines, Oct 2023 – Dec 2026, one bet per player: DK line, FD if none) |
+| Signal | Rule | Walk-forward (DraftKings closing lines, Oct 2023 – Dec 2026, one bet per player) |
 |---|---|---|
-| BET under | Saves, edge ≥10% at DK or FD | +5.9% ROI, 681 bets, t=1.6 |
+| BET under | Saves, edge ≥10% at DK | +6.6% ROI, 654 bets, t=1.8 |
 | BET under | Blocks, edge ≥5% at DK | +5.7%, 4,120 bets, t=3.6 (opponent attempts + rink factor) |
-| Track under | SOG, edge ≥10% at DK or FD | +1.6%, 1,494 bets, t=0.6 (not proven) |
-| (Track) | SOG, defensemen only | +4.9%, 486 bets, t=1.1 |
+| Track under | SOG, edge ≥10% at DK | +0.8%, 1,352 bets, t=0.3 (not proven) |
+| (Track) | SOG, defensemen only (DK) | +4.4%, 429 bets, t=0.9 |
 
 Saves: the backtest only graded confirmed starters. Confirm the starter before betting.
 Line timing: betting early gains nothing for saves and blocks; SOG unders gained ~2 points from the

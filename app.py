@@ -29,11 +29,11 @@ LABEL = {k: v[0] for k, v in PJ.MARKET.items()}
 STAT = {k: v[1] for k, v in PJ.MARKET.items()}
 MARKET_ORDER = ["player_shots_on_goal", "player_total_saves", "player_blocked_shots",
                 "player_points", "player_assists", "player_goals"]
-SIGNAL_HELP = ("**BET under**: saves unders with edge ≥10% at DK or FD, and DK blocks unders with edge ≥5%. "
-               "In the walk-forward backtest (closing lines, Oct 2023–Dec 2026, each season fit only on earlier ones) "
-               "these returned +5.9% (681 bets, t=1.6) and +5.7% (4,120 bets, t=3.6), one bet per player (DK line, FD if none). "
-               "**Track under**: SOG unders with edge ≥10%: +1.6% at close (1,494 bets, t=0.6), not proven. "
-               "Defensemen only: +4.9% (486 bets, t=1.1); tracked, not a BET rule. "
+SIGNAL_HELP = ("All signals use the DraftKings line. **BET under**: saves unders with edge ≥10% and blocks unders with edge ≥5%. "
+               "In the walk-forward backtest (DK closing lines, Oct 2023–Dec 2026, each season fit only on earlier ones) "
+               "these returned +6.6% (654 bets, t=1.8) and +5.7% (4,120 bets, t=3.6). "
+               "**Track under**: SOG unders with edge ≥10%: +0.8% (1,352 bets, t=0.3), not proven. "
+               "Defensemen only: +4.4% (429 bets, t=0.9); tracked, not a BET rule. "
                "Morning SOG lines added ~2 points, only in the last two seasons.")
 
 
@@ -217,7 +217,7 @@ def render_props():
         "Proj": v.proj.round(2), "DK": [fmt_line(a, b) for a, b in zip(v.dk_line, v.dk_under)],
         "FD": [fmt_line(a, b) for a, b in zip(v.fd_line, v.fd_under)],
         "Best U": [f"{fmt_line(a, b)} {k}" if pd.notna(a) else "" for a, b, k in zip(v.best_line, v.best_under, v.best_book)],
-        "P(U)": (1 - v.dk_p_over.fillna(v.fd_p_over)), "Edge U": v.edge,
+        "P(U)": (1 - v.dk_p_over), "Edge U": v.edge,
         "L10": v.l10.round(1), "U-O L10 DK": v.l10_dk, "Flags": v["flag_txt"],
     })
     diff = (v.proj - line_ref).values
@@ -256,8 +256,9 @@ def render_props():
                              "Pos": st.column_config.TextColumn(width=45, help="C, L (left wing), R (right wing), D, G"),
                              "Opp": st.column_config.TextColumn(help=opp_help),
                              "Proj": st.column_config.NumberColumn(help="Model mean. Green = below the DK line (under lean), red = above."),
-                             "Edge U": st.column_config.TextColumn(help="Model P(under) minus the book's no-vig P(under), best of DK/FD "
-                                                                   "(DK only for blocks). Green = BET signal, amber = Track. " + SIGNAL_HELP),
+                             "P(U)": st.column_config.NumberColumn(help="Model probability the player goes under the DraftKings line."),
+                             "Edge U": st.column_config.TextColumn(help="Model P(under) minus DraftKings' no-vig P(under), at the DK line. "
+                                                                   "Blank when DK has no line (FD and Best U are shown for information). Green = BET signal, amber = Track. " + SIGNAL_HELP),
                              "U-O L10 DK": st.column_config.TextColumn(help="Last 10 closing DK lines for this player and market: "
                                                                        "unders-overs. Click for the lines and results."),
                              "Best U": st.column_config.TextColumn(help="Best under price at the DK line (FD if no DK) across all books. "
@@ -312,8 +313,8 @@ def _ou(actual, line):
 def player_window(r, pg: pd.DataFrame, status: str, season: int):
     stat, hist = STAT[r.market], nhl_data.history()
     st.markdown(f"### {r.player_raw}  \n{r.pos} · {r.team} vs **{r.opp}** · {LABEL[r.market]}")
-    ln = r.dk_line if pd.notna(r.dk_line) else r.fd_line
-    pu = 1 - (r.dk_p_over if pd.notna(r.dk_p_over) else r.fd_p_over)
+    ln = r.dk_line
+    pu = 1 - r.dk_p_over
     st.markdown(f"Projection **{r.proj:.2f}**" + (f" · projected TOI {r.toi_p:.1f} min" if pd.notna(r.toi_p) else "")
                 + (f" · line **{ln:g}** · model P(under) **{pu:.0%}** · edge **{r.edge:+.0%}**" if pd.notna(ln) else ""))
     if r["flag_txt"]:
@@ -442,7 +443,7 @@ def render_track():
     # one bet per player and game: the DraftKings line, FanDuel only if DK had none (rules that allow FD)
     h = h.assign(_bk=h.book.map({"DraftKings": 0, "FanDuel": 1}))
     st.caption("Walk-forward backtest on closing lines (15 min before puck drop), one bet per player and game at the DraftKings "
-               "main line (FanDuel if DK had none). "
+               "main line. "
                "Each season's model was fit only on earlier seasons; 2023-24 is the clean holdout. "
                "Same model and parameters the Props tab uses.")
     rows, curves = [], []
@@ -457,13 +458,13 @@ def render_track():
                              ROI=x.pnl.mean(), t=x.pnl.mean() / se if se else np.nan, Units=x.pnl.sum()))
         curves.append(d.assign(Rule=LABEL[mk], units=d.pnl.cumsum(), n=np.arange(1, len(d) + 1)))
     pos = nhl_data.player_pos()
-    d = h[(h.market == "player_shots_on_goal") & h.book.isin(["DraftKings", "FanDuel"])].sort_values("_bk").drop_duplicates(["game_id", "player_id"])
+    d = h[(h.market == "player_shots_on_goal") & (h.book == "DraftKings")].drop_duplicates(["game_id", "player_id"])
     d = d[(d.side == "under") & (d.edge >= .10)]
     d = d[d.player_id.map(pos) == "D"].sort_values("start")
     for s, x in list(d.groupby("season")) + [("All", d)]:
         lab = s if s == "All" else f"{str(s)[:4]}-{str(s)[6:]}"
         se = x.pnl.std() / np.sqrt(len(x)) if len(x) > 1 else np.nan
-        rows.append(dict(Rule="SOG under, edge ≥10% (DK/FD), defensemen only · Track", Season=lab, Bets=len(x),
+        rows.append(dict(Rule="SOG under, edge ≥10% (DK), defensemen only · Track", Season=lab, Bets=len(x),
                          Hit=(x.res == "under").mean(), ROI=x.pnl.mean(), t=x.pnl.mean() / se if se else np.nan, Units=x.pnl.sum()))
     curves.append(d.assign(Rule="SOG (D only)", units=d.pnl.cumsum(), n=np.arange(1, len(d) + 1)))
     t = pd.DataFrame(rows)
