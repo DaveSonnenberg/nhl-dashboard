@@ -97,7 +97,38 @@ def goalie_proj(pg, p=P):
     G["proj"] = G.shots_p * G.svp
     return G[G.n_prev > 0]
 
-def skater_stat_proj(pg, stat, opp_col, rate_hl=40, k_rate=250, toi_hl=3, opp_hl=25, opp_alpha=1.0):
+BLK_COLS = ("att", "blkd", "tblk", "tot")
+
+def team_blocks(pg):
+    """Per team-game, from boxscores: tblk = blocks by this team, blkd = this team's shots that were blocked,
+    att = SOG + blkd (shot attempts that reached the net or a body; misses aren't in boxscores), tot = all blocks in the game."""
+    tb = pg[pg.pos != "G"].groupby(["game_id", "team"]).blocks.sum(min_count=1).rename("tblk").reset_index()
+    t = team_games(pg).merge(tb, on=["game_id", "team"], how="left")
+    t = t.merge(tb.rename(columns={"team": "opp", "tblk": "blkd"}), on=["game_id", "opp"], how="left")
+    t["att"] = t.team_sog + t.blkd
+    t["tot"] = t.tblk + t.blkd
+    return t.sort_values("start").reset_index(drop=True)
+
+def rink_factor(pg, K=20):
+    """Arena block counting, point-in-time. R = a team's home-game block totals vs its road-game totals (excess over
+    league, shrunk with K pseudo-games each side). For a game: R of the home arena / ((1 + R of the player's own team) / 2),
+    because the player's own rate already mixes his home and road games."""
+    t = team_blocks(pg)
+    lg = _league_mean(t, "tot")
+    home = t.home.astype(bool)
+    x = (t.tot - lg).fillna(0.0)
+    played = t.tot.notna()
+    def cum(mask):
+        xv = x.where(mask & played, 0.0); n = (mask & played).astype(float)
+        return xv.groupby(t.team).cumsum() - xv, n.groupby(t.team).cumsum() - n
+    ha, hn = cum(home); aa, an = cum(~home)
+    t["R"] = (lg + ha / (hn + K)) / (lg + aa / (an + K))
+    v = t[home][["game_id", "R"]].rename(columns={"R": "Rv"})
+    t = t.merge(v, on="game_id", how="left")
+    t["rink"] = (t.Rv / ((1 + t.R) / 2)).fillna(1.0).clip(0.4, 2.5)
+    return t[["game_id", "team", "rink", "R"]]
+
+def skater_stat_proj(pg, stat, opp_col, rate_hl=40, k_rate=250, toi_hl=3, opp_hl=25, opp_alpha=1.0, rink_alpha=0.0, rink_K=20):
     """Generic: projected TOI x shrunk per-minute rate of `stat` x opponent factor.
     opp_col: per-game team-level column of what the opponent allows ('ga' goals against, 'opp_sog' shots against)."""
     s = pg[(pg.pos != "G") & (pg.toi > 0)].sort_values("start").copy()
@@ -110,9 +141,16 @@ def skater_stat_proj(pg, stat, opp_col, rate_hl=40, k_rate=250, toi_hl=3, opp_hl
     s["rate"] = (w_y * n + k_rate * prior) / (w_t * n + k_rate)
     s.loc[s.n_prev == 0, "rate"] = prior
     t = team_games(pg).merge(pg.drop_duplicates(["game_id", "team"])[["game_id", "team", "ga"]], on=["game_id", "team"])
+    if opp_col in BLK_COLS:   # boxscore shot attempts / blocks per team-game
+        t = t.merge(team_blocks(pg)[["game_id", "team", opp_col]], on=["game_id", "team"], how="left")
+    elif opp_col not in t:   # any other per-team-game column carried on the player rows (e.g. from play-by-play)
+        t = t.merge(pg.drop_duplicates(["game_id", "team"])[["game_id", "team", opp_col]], on=["game_id", "team"], how="left")
     tg = t.groupby("team"); t["allow"] = _ewm_prev(tg, opp_col, opp_hl)
     t["lg"] = _league_mean(t, opp_col)
     o = t[["game_id", "team", "allow", "lg"]].rename(columns={"team": "opp"})
     s = s.merge(o, on=["game_id", "opp"], how="left")
     s["proj"] = s.toi_p * s.rate * ((s.allow / s.lg).fillna(1.0) ** opp_alpha)
+    if rink_alpha:   # arena scorekeeping (blocks)
+        s = s.merge(rink_factor(pg, rink_K)[["game_id", "team", "rink"]], on=["game_id", "team"], how="left")
+        s["proj"] = s.proj * s.rink.fillna(1.0) ** rink_alpha
     return s[s.n_prev > 0]

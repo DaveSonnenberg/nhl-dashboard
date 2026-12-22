@@ -2,6 +2,8 @@
 
 Today's NHL player-prop projections against live sportsbook lines, with the betting signals that held up
 in the walk-forward backtest. SOG projections for defensemen adjust for the opponent's share of shots allowed to D (a stable team trait).
+Blocks projections use the opponent's shot attempts (on goal or blocked) and a rink factor: some arenas' scorekeepers
+record more blocks than others (home-game vs road-game totals per team, shrunk).
 Same model, parameters and outcome distributions as the backtest
 (`data/params.json` = parameters fit on 2022-23 through 2025-26 for 2026-27).
 
@@ -48,8 +50,8 @@ with the same model, and commits the history to GitHub so it survives restarts. 
 
 | Signal | Rule | Walk-forward (closing lines, Oct 2023 – Dec 2026, one bet per player: DK line, FD if none) |
 |---|---|---|
-| BET under | Saves, edge ≥10% at DK or FD | +6.3% ROI, 677 bets, t=1.8 |
-| BET under | Blocks, edge ≥5% at DK | +3.6%, 3,964 bets, t=2.3 |
+| BET under | Saves, edge ≥10% at DK or FD | +5.9% ROI, 681 bets, t=1.6 |
+| BET under | Blocks, edge ≥5% at DK | +5.7%, 4,120 bets, t=3.6 (opponent attempts + rink factor) |
 | Track under | SOG, edge ≥10% at DK or FD | +1.6%, 1,494 bets, t=0.6 (not proven) |
 | (Track) | SOG, defensemen only | +4.9%, 486 bets, t=1.1 |
 

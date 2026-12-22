@@ -21,9 +21,9 @@ PARAMS = json.loads((Path(__file__).parent / "data" / "params.json").read_text()
 MARKET = {"player_shots_on_goal": ("SOG", "sog"), "player_total_saves": ("Saves", "saves"),
           "player_blocked_shots": ("Blocks", "blocks"), "player_points": ("Points", "points"),
           "player_assists": ("Assists", "assists"), "player_goals": ("Goals", "goals")}
-STAT_OPP = {"blocks": "team_sog", "points": "ga", "assists": "ga", "goals": "ga"}
+STAT_OPP = {"blocks": "att", "points": "ga", "assists": "ga", "goals": "ga"}   # blocks: opponent SOG + its shots blocked
 # Betting rules from the walk-forward backtest (unders, closing lines, Oct 2023 - Dec 2026):
-#   one bet per player (DK, else FD): saves u 10%+ +6.3% ROI, t=1.8 | blocks u 5%+ DK +3.6%, t=2.3 |
+#   one bet per player (DK, else FD): saves u 10%+ +5.9% ROI, t=1.6 | blocks u 5%+ DK +5.7%, t=3.6 (attempts + rink) |
 #   SOG u 10%+ +1.6%, t=0.6 (not proven; defensemen only +4.9%, t=1.1)
 RULES = {"player_total_saves": (0.10, ("DraftKings", "FanDuel"), "BET"),
          "player_blocked_shots": (0.05, ("DraftKings",), "BET"),
@@ -82,8 +82,8 @@ def project(pg: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     out = []
     for mk, d in parts:
         d = d[d.game_id.isin(ids)]
-        out.append(d.assign(market=mk, toi_p=d.get("toi_p"))[
-            ["game_id", "player_id", "name", "team", "opp", "pos", "market", "proj", "toi_p"]])
+        out.append(d.assign(market=mk, toi_p=d.get("toi_p"), rink=d.get("rink"))[
+            ["game_id", "player_id", "name", "team", "opp", "pos", "market", "proj", "toi_p", "rink"]])
     return pd.concat(out, ignore_index=True)
 
 
@@ -134,7 +134,7 @@ def board(priced: pd.DataFrame, proj: pd.DataFrame) -> pd.DataFrame:
     """One row per player/market: DK and FD main lines, best under across books, edge and rule signal."""
     key = ["game_id", "player_id", "market"]
     base = priced.drop_duplicates(key)[key + ["player_raw"]].merge(
-        proj[key + ["name", "team", "opp", "pos", "proj", "toi_p"]], on=key)
+        proj[key + ["name", "team", "opp", "pos", "proj", "toi_p", "rink"]], on=key)
     for bk, tag in (("DraftKings", "dk"), ("FanDuel", "fd")):
         b = priced[priced.book == bk][key + ["line", "under", "over", "p_over", "edge_under"]]
         base = base.merge(b.rename(columns={c: f"{tag}_{c}" for c in ["line", "under", "over", "p_over", "edge_under"]}),

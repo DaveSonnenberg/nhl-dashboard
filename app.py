@@ -31,7 +31,7 @@ MARKET_ORDER = ["player_shots_on_goal", "player_total_saves", "player_blocked_sh
                 "player_points", "player_assists", "player_goals"]
 SIGNAL_HELP = ("**BET under**: saves unders with edge ≥10% at DK or FD, and DK blocks unders with edge ≥5%. "
                "In the walk-forward backtest (closing lines, Oct 2023–Dec 2026, each season fit only on earlier ones) "
-               "these returned +6.3% (677 bets, t=1.8) and +3.6% (3,964 bets, t=2.3), one bet per player (DK line, FD if none). "
+               "these returned +5.9% (681 bets, t=1.6) and +5.7% (4,120 bets, t=3.6), one bet per player (DK line, FD if none). "
                "**Track under**: SOG unders with edge ≥10%: +1.6% at close (1,494 bets, t=0.6), not proven. "
                "Defensemen only: +4.9% (486 bets, t=1.1); tracked, not a BET rule. "
                "Morning SOG lines added ~2 points, only in the last two seasons.")
@@ -110,6 +110,8 @@ def short(names: list[str]) -> str:
 
 def flags(r, last_out: dict, pg_last_team_game: dict) -> str:
     f = []
+    if r.market == "player_blocked_shots" and pd.notna(getattr(r, "rink", None)) and abs(r.rink - 1) >= 0.03:
+        f.append(f"rink {r.rink - 1:+.0%} blocks")
     own = [n for n in last_out.get(r.team, []) if not n.startswith(r.name + " (")]
     if r.player_id in pg_last_team_game.get("missed", set()):
         f.append("missed last game")
@@ -263,7 +265,9 @@ def render_props():
                              "Flags": st.column_config.TextColumn(width=380, help=(
                                  "Injuries and lineup: regulars who did not dress for each team's most recent game "
                                  "(forwards 14:00+ TOI, defense 17:00+, goalies with 40%+ of starts; from boxscores, so it can't "
-                                 "tell injury from a scratch). 'missed last game' = this player didn't play his team's last game.")),
+                                 "tell injury from a scratch). 'missed last game' = this player didn't play his team's last game. "
+                                 "Blocks: 'rink ±x%' = this arena's scorekeepers record that many more/fewer blocks than average "
+                                 "(already in the projection).")),
                          })
     if market == "player_total_saves":
         st.caption("Saves: lines and projections assume the goalie the books list starts. **Confirm the starter before betting** "
@@ -417,11 +421,15 @@ def opp_window(r, pg: pd.DataFrame, status: str, season: int):
         pos = sp_s.set_index("game_id")
         for k, lab in (("C", "SA C"), ("W", "SA W"), ("D", "SA D")):
             t.insert(t.columns.get_loc("GF"), lab, [int(pos[k].get(g, 0)) for g in last.game_id])
-    hi = {"opp_sog": "SA", "team_sog": "SF", "ga": "GA"}[col]
+    if col == "att":
+        t.insert(t.columns.get_loc("SA"), "Blkd", last.blkd.astype("Int64").values)
+        t.insert(t.columns.get_loc("SA"), "Att", last.att.astype("Int64").values)
+    hi = {"opp_sog": "SA", "team_sog": "SF", "ga": "GA", "att": "Att"}[col]
     sty = t.style.set_properties(subset=[hi], **{"font-weight": "700", "background-color": "rgba(59,130,246,.12)"})
     st.dataframe(sty, hide_index=True, width="stretch", height=35 * (len(t) + 1) + 3,
                  column_config={f"{r.opp} out": st.column_config.TextColumn(width=420)})
-    st.caption("SF/SA = shots on goal for/against (SA C / W / D = shots allowed to centers, wings, defensemen), GF/GA = goals. Highlighted = the stat the model's opponent factor uses for "
+    st.caption("SF/SA = shots on goal for/against (SA C / W / D = shots allowed to centers, wings, defensemen), "
+               "Blkd = its shots that were blocked, Att = SF + Blkd, GF/GA = goals. Highlighted = the stat the model's opponent factor uses for "
                f"{LABEL[r.market]}. Out = {r.opp} regulars who did not dress (boxscores; injury or scratch).")
 
 

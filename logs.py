@@ -21,6 +21,9 @@ def team_games(pg: pd.DataFrame) -> pd.DataFrame:
                                                  "team_sog", "opp_sog", "home_score", "away_score"]].copy()
     t["gf"] = np.where(t.home, t.home_score, t.away_score)
     t["ga"] = np.where(t.home, t.away_score, t.home_score)
+    tb = pg[pg.pos != "G"].groupby(["game_id", "team"]).blocks.sum().rename("tblk").reset_index()
+    t = t.merge(tb.rename(columns={"team": "opp", "tblk": "blkd"}), on=["game_id", "opp"], how="left")
+    t["att"] = t.team_sog + t.blkd            # shots that reached the net or were blocked
     return t.sort_values("start").reset_index(drop=True)
 
 
@@ -76,7 +79,7 @@ def last_game_out(pg: pd.DataFrame, team: str, season: int) -> list[str]:
 OPP_STAT = {
     "player_shots_on_goal": ("opp_sog", "SA/g", "Shots on goal the opponent allows per game"),
     "player_total_saves": ("team_sog", "SF/g", "Shots on goal the opponent takes per game (what the goalie faces)"),
-    "player_blocked_shots": ("team_sog", "SF/g", "Shots on goal the opponent takes per game (more shots, more to block)"),
+    "player_blocked_shots": ("att", "Att/g", "Shot attempts the opponent gets on goal or blocked per game (more attempts, more to block)"),
     "player_points": ("ga", "GA/g", "Goals the opponent allows per game"),
     "player_assists": ("ga", "GA/g", "Goals the opponent allows per game"),
     "player_goals": ("ga", "GA/g", "Goals the opponent allows per game"),
