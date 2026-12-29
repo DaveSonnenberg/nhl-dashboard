@@ -23,8 +23,8 @@ MARKET = {"player_shots_on_goal": ("SOG", "sog"), "player_total_saves": ("Saves"
           "player_assists": ("Assists", "assists"), "player_goals": ("Goals", "goals")}
 STAT_OPP = {"blocks": "att", "points": "ga", "assists": "ga", "goals": "ga"}   # blocks: opponent SOG + its shots blocked
 # Betting rules from the walk-forward backtest (unders, closing lines, Oct 2023 - Dec 2026):
-#   one bet per player at DK: saves u 10%+ +6.6% ROI, t=1.8 | blocks u 5%+ +5.7%, t=3.6 (attempts + rink) |
-#   SOG u 10%+ +0.8%, t=0.3 (not proven; defensemen only +4.4%, t=0.9)
+#   one bet per player at DK, with home/away x back-to-back factors: saves u 10%+ +7.8% ROI, t=2.1 |
+#   blocks u 5%+ +4.5%, t=2.9 (attempts + rink) | SOG u 10%+ +1.1%, t=0.4 (not proven; defensemen only +6.1%, t=1.3)
 # Edge, P(under) and signals use the DraftKings line only (Dave bets at DK; other books are information).
 RULES = {"player_total_saves": (0.10, ("DraftKings",), "BET"),
          "player_blocked_shots": (0.05, ("DraftKings",), "BET"),
@@ -68,8 +68,9 @@ def placeholder_rows(pg: pd.DataFrame, games: pd.DataFrame, active_days: int = 4
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
-def project(pg: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
-    """Long table: game_id, player_id, name, team, opp, pos, market, proj, toi_p for the upcoming games."""
+def project(pg: pd.DataFrame, games: pd.DataFrame, sched: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Long table: game_id, player_id, name, team, opp, pos, market, proj, toi_p, rink, b2b, opp_b2b for upcoming games.
+    sched: NHL schedule rows (game_type, start, home, away) so back-to-backs are known even if yesterday's stats lag."""
     ph = placeholder_rows(pg, games)
     if ph.empty:
         return pd.DataFrame()
@@ -80,11 +81,12 @@ def project(pg: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     for mk, (_, st) in MARKET.items():
         if st in STAT_OPP:
             parts.append((mk, M.skater_stat_proj(pg2, st, STAT_OPP[st], **PARAMS["stats"][st])))
+    past = team_starts(pg, sched)
     out = []
     for mk, d in parts:
-        d = d[d.game_id.isin(ids)]
+        d = apply_situation(d[d.game_id.isin(ids)], MARKET[mk][1], past)
         out.append(d.assign(market=mk, toi_p=d.get("toi_p"), rink=d.get("rink"))[
-            ["game_id", "player_id", "name", "team", "opp", "pos", "market", "proj", "toi_p", "rink"]])
+            ["game_id", "player_id", "name", "team", "opp", "pos", "market", "proj", "toi_p", "rink", "b2b", "opp_b2b"]])
     return pd.concat(out, ignore_index=True)
 
 
@@ -135,7 +137,7 @@ def board(priced: pd.DataFrame, proj: pd.DataFrame) -> pd.DataFrame:
     """One row per player/market: DK and FD main lines, best under across books, edge and rule signal."""
     key = ["game_id", "player_id", "market"]
     base = priced.drop_duplicates(key)[key + ["player_raw"]].merge(
-        proj[key + ["name", "team", "opp", "pos", "proj", "toi_p", "rink"]], on=key)
+        proj[key + ["name", "team", "opp", "pos", "proj", "toi_p", "rink", "b2b", "opp_b2b"]], on=key)
     for bk, tag in (("DraftKings", "dk"), ("FanDuel", "fd")):
         b = priced[priced.book == bk][key + ["line", "under", "over", "p_over", "edge_under"]]
         base = base.merge(b.rename(columns={c: f"{tag}_{c}" for c in ["line", "under", "over", "p_over", "edge_under"]}),
@@ -168,3 +170,46 @@ def distribution(market: str, mu: float) -> tuple[np.ndarray, np.ndarray]:
     x = np.arange(0, max(4, int(mu * 3 + 4)))
     r = PARAMS["disp"].get(y)
     return x, (stats.poisson.pmf(x, mu) if r is None else stats.nbinom.pmf(x, r, r / (r + mu)))
+
+
+# ---------------- schedule situation (home/away x back-to-back), fit walk-forward on earlier seasons
+def _day(start) -> pd.Series:
+    return (pd.to_datetime(pd.Series(start), utc=True) - pd.Timedelta(hours=10)).dt.normalize()
+
+
+def situation(rows: pd.DataFrame, past: pd.DataFrame) -> pd.DataFrame:
+    """rows: game_id, team, opp, home, start. past: team, start of every other known game (played or scheduled).
+    Adds home_c, b2b (team played the previous day) and opp_b2b. Same definition as the backtest (src/context.py)."""
+    # rows first: if the same game is listed again with another start time (Odds API vs NHL schedule), keep one per team-day
+    allg = pd.concat([rows[["team", "start"]], past[["team", "start"]]], ignore_index=True)
+    allg["day"] = _day(allg.start).values
+    allg = allg.drop_duplicates(["team", "day"], keep="first")
+    allg = allg.sort_values(["team", "start"]).reset_index(drop=True)
+    allg["b2b"] = ((allg.day - allg.groupby("team").day.shift(1)).dt.days <= 1).astype(int)
+    b = allg[["team", "start", "b2b"]]
+    m = rows.merge(b, on=["team", "start"], how="left")
+    m = m.merge(b.rename(columns={"team": "opp", "b2b": "opp_b2b"}), on=["opp", "start"], how="left")
+    m["home_c"] = m.home.astype(bool).astype(int)
+    m[["b2b", "opp_b2b"]] = m[["b2b", "opp_b2b"]].fillna(0).astype(int)
+    return m
+
+
+def apply_situation(d: pd.DataFrame, y: str, past: pd.DataFrame) -> pd.DataFrame:
+    """Multiply projections by the fitted home/away x B2B x opponent-B2B factor for outcome y."""
+    mult = PARAMS.get("ctx", {}).get(y)
+    rows = d[["game_id", "team", "opp", "home", "start"]].drop_duplicates(["game_id", "team"])
+    s = situation(rows, past)
+    s["ctx_m"] = (s.home_c.astype(str) + "|" + s.b2b.astype(str) + "|" + s.opp_b2b.astype(str)).map(mult or {}).fillna(1.0)
+    d = d.drop(columns=[c for c in ("ctx_m", "b2b", "opp_b2b") if c in d]).merge(
+        s[["game_id", "team", "ctx_m", "b2b", "opp_b2b"]], on=["game_id", "team"], how="left")
+    d["proj"] = d.proj * d.ctx_m.fillna(1.0)
+    return d
+
+
+def team_starts(pg: pd.DataFrame, sched: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Every known team game start: played games in pg plus NHL schedule rows (covers yesterday if stats lag)."""
+    t = pg.drop_duplicates(["game_id", "team"])[["team", "start"]]
+    if sched is not None and len(sched):
+        s = sched[sched.game_type.isin([2, 3])] if "game_type" in sched else sched
+        t = pd.concat([t, s[["home", "start"]].rename(columns={"home": "team"}), s[["away", "start"]].rename(columns={"away": "team"})])
+    return t.drop_duplicates()

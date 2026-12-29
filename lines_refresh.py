@@ -179,9 +179,10 @@ def project_played(pg: pd.DataFrame, ids: set) -> pd.DataFrame:
     for mk, (_, st_) in PJ.MARKET.items():
         if st_ in PJ.STAT_OPP:
             parts.append((mk, M.skater_stat_proj(pg, st_, PJ.STAT_OPP[st_], **PJ.PARAMS["stats"][st_]), st_))
+    past = PJ.team_starts(pg)
     out = []
     for mk, d, y in parts:
-        d = d[d.game_id.isin(ids)]
+        d = PJ.apply_situation(d[d.game_id.isin(ids)], y, past)
         if y == "assists":
             d = d.assign(assists=d.points - d.goals)
         out.append(d.assign(market=mk, actual=d[y])[["game_id", "player_id", "name", "team", "opp", "pos", "market",

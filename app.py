@@ -31,9 +31,9 @@ MARKET_ORDER = ["player_shots_on_goal", "player_total_saves", "player_blocked_sh
                 "player_points", "player_assists", "player_goals"]
 SIGNAL_HELP = ("All signals use the DraftKings line. **BET under**: saves unders with edge ≥10% and blocks unders with edge ≥5%. "
                "In the walk-forward backtest (DK closing lines, Oct 2023–Dec 2026, each season fit only on earlier ones) "
-               "these returned +6.6% (654 bets, t=1.8) and +5.7% (4,120 bets, t=3.6). "
-               "**Track under**: SOG unders with edge ≥10%: +0.8% (1,352 bets, t=0.3), not proven. "
-               "Defensemen only: +4.4% (429 bets, t=0.9); tracked, not a BET rule. "
+               "these returned +7.8% (634 bets, t=2.1) and +4.5% (4,192 bets, t=2.9). "
+               "**Track under**: SOG unders with edge ≥10%: +1.1% (1,400 bets, t=0.4), not proven. "
+               "Defensemen only: +6.1% (446 bets, t=1.3); tracked, not a BET rule. "
                "Morning SOG lines added ~2 points, only in the last two seasons.")
 
 
@@ -50,7 +50,9 @@ def fmt_line(line, price) -> str:
 # ==========================================================================
 @st.cache_data(ttl=3 * 3600, show_spinner="Projecting players…")
 def projections(_pg: pd.DataFrame, pg_status: str, games: pd.DataFrame) -> pd.DataFrame:
-    return PJ.project(_pg, games)
+    d0 = pd.Timestamp(games.start.min()).date()
+    recent = nhl_data.nhl_game_ids(d0 - timedelta(days=3), d0)      # yesterday's games, even if their stats lag
+    return PJ.project(_pg, games, recent)
 
 
 def upcoming_games(ev: pd.DataFrame) -> pd.DataFrame:
@@ -110,6 +112,9 @@ def short(names: list[str]) -> str:
 
 def flags(r, last_out: dict, pg_last_team_game: dict) -> str:
     f = []
+    sit = [t for t, on in (("B2B", getattr(r, "b2b", 0) == 1), (f"{r.opp} B2B", getattr(r, "opp_b2b", 0) == 1)) if on]
+    if sit:
+        f.append(" · ".join(sit))
     if r.market == "player_blocked_shots" and pd.notna(getattr(r, "rink", None)) and abs(r.rink - 1) >= 0.03:
         f.append(f"rink {r.rink - 1:+.0%} blocks")
     own = [n for n in last_out.get(r.team, []) if not n.startswith(r.name + " (")]
@@ -267,6 +272,8 @@ def render_props():
                                  "Injuries and lineup: regulars who did not dress for each team's most recent game "
                                  "(forwards 14:00+ TOI, defense 17:00+, goalies with 40%+ of starts; from boxscores, so it can't "
                                  "tell injury from a scratch). 'missed last game' = this player didn't play his team's last game. "
+                                 "'B2B' / 'OPP B2B' = that team played yesterday (already in the projection: back-to-back teams score less "
+                                 "and defend more, most on the road). "
                                  "Blocks: 'rink ±x%' = this arena's scorekeepers record that many more/fewer blocks than average "
                                  "(already in the projection).")),
                          })
